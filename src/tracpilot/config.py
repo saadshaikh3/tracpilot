@@ -58,7 +58,18 @@ class Location(_Model):
 
 
 class FilterSet(_Model):
+    """One saved search. Searches run on HealthJobsUK, Trac's job board.
+
+    ``sector``, ``occupation``, ``grades`` and each location's ``place`` are matched against
+    the labels of HealthJobsUK's search drop-downs (for example sector "Medical & Dental",
+    grade "Specialty Doctor", place "Herefordshire"). Each keyword, grade and place is a
+    separate search; results are combined. ``radius_miles`` isn't offered by the site.
+    """
+
     name: str = Field(min_length=1)
+    sector: str | None = None
+    occupation: str | None = None
+    grades: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
     excluded_keywords: list[str] = Field(default_factory=list)
     job_titles: list[str] = Field(default_factory=list)
@@ -140,6 +151,7 @@ class Schedule(_Model):
 class Limits(_Model):
     max_drafts_per_run: int = Field(default=10, ge=0, le=100)
     max_submissions_per_run: int = Field(default=10, ge=0, le=100)
+    max_search_pages: int = Field(default=5, ge=1, le=50)  # result pages per search
     min_delay_seconds: float = Field(default=2.0, ge=0.5)
     max_delay_seconds: float = Field(default=6.0, ge=0.5)
 

@@ -310,7 +310,8 @@ def check_trac_login(ctx: Context) -> Check:
     return Check(
         "Trac login",
         Level.SKIP,
-        "automatic login test needs the login selectors (Phase 2 capture session)",
+        "not tested here (it opens a browser)",
+        "Run `tracpilot login` to check that TracPilot can sign in to Trac.",
     )
 
 

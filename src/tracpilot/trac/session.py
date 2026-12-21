@@ -260,3 +260,210 @@ def wait_until_closed(context: BrowserContext, poll_ms: int = 500) -> None:
             pages[0].wait_for_timeout(poll_ms)
         except Exception:
             break
+
+
+# --------------------------------------------------------------------------- site changes
+
+
+class SiteChanged(RuntimeError):
+    """An expected element wasn't on the page: Trac's layout has probably changed (§9)."""
+
+
+def site_changed(page: Page, step: str, detail: str) -> SiteChanged:
+    """Save the page for the developer and return an exception to raise."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = paths.site_changes_dir() / f"{stamp}-{step}"
+    with suppress(Exception):
+        save_evidence(page, folder, step)
+    return SiteChanged(
+        f"{detail} The site may have changed; the page was saved in {folder}. "
+        "Selectors live in trac/selectors.py."
+    )
+
+
+# --------------------------------------------------------------------------- navigation
+
+
+def dismiss_cookie_banner(page: Page, timeout_ms: int = 1500) -> bool:
+    """Decline optional cookies if the banner is showing (it blocks the page until answered)."""
+    button = page.locator(sel.COOKIE_REJECT_BUTTON)
+    try:
+        if timeout_ms > 0:  # (a Playwright timeout of 0 would mean "wait forever")
+            button.wait_for(state="visible", timeout=timeout_ms)
+        elif not button.is_visible():
+            return False
+    except Exception:
+        return False
+    with suppress(Exception):
+        button.click(timeout=5000)
+        return True
+    return False
+
+
+class Navigator:
+    """Moves around the site politely: pause, load, check for blocks, clear the cookie banner.
+
+    Every page TracPilot opens goes through :meth:`goto` or :meth:`settle`, so pacing (§1.4)
+    and block handling (§1.5) can't be skipped by accident.
+    """
+
+    def __init__(
+        self,
+        page: Page,
+        *,
+        min_delay: float = 2.0,
+        max_delay: float = 6.0,
+        wait_seconds: float = 0,
+        notify: Callable[[str], None] | None = None,
+        on_event: Callable[[SessionEvent], None] | None = None,
+        pause: Callable[[float, float], None] = polite_pause,
+        cookie_wait_ms: int = 1500,
+    ) -> None:
+        self.page = page
+        self.cookie_wait_ms = cookie_wait_ms
+        self.min_delay = min_delay
+        self.max_delay = max_delay
+        self.wait_seconds = wait_seconds
+        self.notify = notify
+        self.on_event = on_event
+        self._pause = pause
+
+    @classmethod
+    def for_run(
+        cls,
+        page: Page,
+        settings: Settings,
+        *,
+        headed: bool,
+        notify: Callable[[str], None] | None = None,
+        on_event: Callable[[SessionEvent], None] | None = None,
+    ) -> Navigator:
+        return cls(
+            page,
+            min_delay=settings.limits.min_delay_seconds,
+            max_delay=settings.limits.max_delay_seconds,
+            wait_seconds=wait_seconds_for(settings, headed),
+            notify=notify,
+            on_event=on_event,
+        )
+
+    def pause(self) -> None:
+        self._pause(self.min_delay, self.max_delay)
+
+    def goto(self, url: str) -> None:
+        self.pause()
+        response = self.page.goto(url, wait_until="load")
+        self.settle(response.status if response else None, paused=True)
+
+    def settle(self, status: int | None = None, *, paused: bool = False) -> None:
+        """Call after anything that loads a page (a click on a link or a submit button)."""
+        if not paused:
+            with suppress(Exception):
+                self.page.wait_for_load_state("load", timeout=30000)
+        check_page(
+            self.page,
+            status,
+            wait_seconds=self.wait_seconds,
+            notify=self.notify,
+            on_event=self.on_event,
+        )
+        dismiss_cookie_banner(self.page, self.cookie_wait_ms)
+
+
+# --------------------------------------------------------------------------- login
+
+
+class LoginFailed(RuntimeError):
+    """Trac rejected the stored email or password. Never retried (§9)."""
+
+
+class CredentialsMissing(RuntimeError):
+    """No Trac email or password in the keychain."""
+
+
+def _soup(html: str):
+    from bs4 import BeautifulSoup
+
+    return BeautifulSoup(html, "html.parser")
+
+
+def signed_in(html: str) -> bool:
+    """True if the page shows the signed-in account menu."""
+    return _soup(html).select_one(sel.LOGIN.signed_in_marker) is not None
+
+
+def has_login_form(html: str) -> bool:
+    return _soup(html).select_one(sel.LOGIN.form) is not None
+
+
+def login_error_text(html: str) -> str | None:
+    """The error Trac shows on the sign-in form after a failed attempt, if any."""
+    form = _soup(html).select_one(sel.LOGIN.form)
+    if form is None:
+        return None
+    parts = [
+        _SPACE.sub(" ", el.get_text(" ")).strip()
+        for el in form.select(f"{sel.LOGIN.error_box}, {sel.LOGIN.field_error}")
+        if "display: none" not in (el.get("style") or "").replace(":none", ": none")
+    ]
+    text = " ".join(p for p in parts if p)
+    return text or None
+
+
+def ensure_logged_in(
+    nav: Navigator,
+    credentials: Callable[[], tuple[str | None, str | None]] | None = None,
+) -> bool:
+    """Make sure the browser is signed in to Trac. Returns True if it had to sign in.
+
+    The saved session is reused when Trac still accepts it. Otherwise the email and
+    password are read from the keychain at this moment and typed into Trac's sign-in form;
+    they are never written anywhere else. Wrong credentials stop the run (no retry).
+    """
+    page = nav.page
+    emit = nav.on_event or (lambda _e: None)
+    nav.goto(sel.LOGIN.dashboard_url)
+    if signed_in(page.content()):
+        return False
+    if not has_login_form(page.content()):
+        nav.goto(sel.LOGIN.url)
+        if signed_in(page.content()):
+            return False
+        if not has_login_form(page.content()):
+            raise site_changed(page, "login", "Couldn't find Trac's sign-in form.")
+    emit(SessionEvent.LOGIN_EXPIRED)
+
+    email, password = (credentials or _keychain_credentials)()
+    if not email or not password:
+        raise CredentialsMissing(
+            "Your Trac email or password isn't saved. Run `tracpilot setup --only trac`."
+        )
+    form = page.locator(sel.LOGIN.form)
+    form.get_by_label(sel.LOGIN.email_label, exact=True).fill(email)
+    form.get_by_label(sel.LOGIN.password_label, exact=True).fill(password)
+    nav.pause()
+    form.get_by_role("button", name=sel.LOGIN.submit_button_name).click()
+    nav.settle()
+
+    html = page.content()
+    if signed_in(html):
+        emit(SessionEvent.LOGGED_IN)
+        return True
+    error = login_error_text(html)
+    if error or has_login_form(html):
+        emit(SessionEvent.LOGIN_FAILED)
+        message = f" Trac said: {error}" if error else ""
+        raise LoginFailed(
+            "Trac didn't accept the saved email and password, so TracPilot stopped without "
+            f"trying again.{message} Check them with `tracpilot setup --only trac`."
+        )
+    raise site_changed(page, "login", "Signing in to Trac didn't reach a recognised page.")
+
+
+def _keychain_credentials() -> tuple[str | None, str | None]:
+    from tracpilot import secrets
+
+    return (
+        secrets.get_secret(secrets.SecretKey.TRAC_EMAIL),
+        secrets.get_secret(secrets.SecretKey.TRAC_PASSWORD),
+    )

@@ -74,7 +74,7 @@ def test_password_values_are_stripped() -> None:
 
 def test_undiscovered_selectors_refuse_to_guess() -> None:
     with pytest.raises(sel.NotDiscovered):
-        sel.require(sel.LOGIN.email_label, "LOGIN.email_label")
+        sel.require(None, "FORM.something_new")
     assert sel.require("Email address", "x") == "Email address"
 
 

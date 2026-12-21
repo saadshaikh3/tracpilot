@@ -198,3 +198,16 @@ def test_status_shows_trac_session_age(data_dir: Path) -> None:
     result = runner.invoke(app, ["status"])
     assert result.exit_code == 0, result.output
     assert "security check last completed today" in result.output
+
+
+def test_search_needs_a_filter_set(data_dir: Path) -> None:
+    _setup(data_dir)
+    result = runner.invoke(app, ["search"])
+    assert result.exit_code == 2
+    assert "No filter sets" in result.output
+
+
+def test_search_save_needs_data_folder() -> None:
+    result = runner.invoke(app, ["search", "--sector", "Medical & Dental", "--save"])
+    assert result.exit_code == 2
+    assert "data folder" in result.output

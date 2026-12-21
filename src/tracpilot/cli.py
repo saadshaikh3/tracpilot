@@ -234,49 +234,189 @@ def submit(
     _not_built("submit", 7, "submission")
 
 
+def _trac_context() -> tuple[Settings, paths.DataLayout | None]:
+    """Settings and data folder for commands that use Trac (defaults if not set up yet)."""
+    data_dir = paths.read_data_dir()
+    layout = paths.DataLayout(data_dir) if data_dir else None
+    settings = Settings()
+    if layout and layout.settings_file.exists():
+        try:
+            settings = load_settings(layout.settings_file)
+        except SettingsError as exc:
+            err.print(f"[red]{exc}[/]")
+            raise typer.Exit(1) from None
+    return settings, layout
+
+
+def _event_recorder(layout: paths.DataLayout | None, note: str):
+    def record(kind: db.SessionEvent) -> None:
+        if layout and layout.db_path.parent.is_dir():
+            with db.open_db(layout.db_path) as conn:
+                db.record_session_event(conn, kind, note)
+
+    return record
+
+
 @app.command()
 def login(
     headed: bool = typer.Option(True, "--headed/--headless", help="Show the browser window."),
 ) -> None:
-    """Open a browser so you can log in to Trac or clear an MFA/CAPTCHA step yourself."""
+    """Open a browser to clear a Trac security check; TracPilot then signs in for you."""
     if not headed:
         err.print("Logging in needs a visible browser: run `tracpilot login --headed`.")
         raise typer.Exit(2)
-    from tracpilot.trac import selectors as sel
     from tracpilot.trac import session
 
+    settings, layout = _trac_context()
+    have_credentials = secrets.has_secret(secrets.SecretKey.TRAC_EMAIL) and secrets.has_secret(
+        secrets.SecretKey.TRAC_PASSWORD
+    )
+    steps = (
+        "TracPilot signs in with the email and password saved in your keychain."
+        if have_credentials
+        else "No Trac password is saved, so sign in yourself (or run `tracpilot setup --only "
+        "trac` first so TracPilot can sign in for you)."
+    )
     console.print(
         Panel(
             "A browser window will open at Trac.\n\n"
-            "1. Complete any security check yourself.\n"
-            "2. Log in to your Trac account.\n"
-            "3. Close the browser window when you're done.\n\n"
-            "Your session is saved so later runs can reuse it.",
+            "If a security check or cookie question appears, answer it yourself in the window.\n"
+            f"{steps}\n\n"
+            "Your session is saved so scheduled runs can reuse it.",
             title="Trac login",
             expand=False,
         )
     )
-    data_dir = paths.read_data_dir()
-    layout = paths.DataLayout(data_dir) if data_dir else None
-
-    def record(kind: db.SessionEvent) -> None:
-        if layout and layout.db_path.parent.is_dir():
-            with db.open_db(layout.db_path) as conn:
-                db.record_session_event(conn, kind, "tracpilot login --headed")
-
+    record = _event_recorder(layout, "tracpilot login --headed")
     with session.open_context(headed=True) as context:
         page = session.first_page(context)
-        page.goto(sel.BASE_URL, wait_until="domcontentloaded")
-        if session.classify(page) is not None:
-            record(db.SessionEvent.SECURITY_CHECK_SHOWN)
-            console.print("Trac is showing a security check. Complete it in the browser window.")
-            if session.wait_for_applicant(page, timeout_seconds=30 * 60, poll_seconds=2):
-                record(db.SessionEvent.SECURITY_CHECK_CLEARED)
+        nav = session.Navigator.for_run(
+            page, settings, headed=True, notify=console.print, on_event=record
+        )
+        nav.wait_seconds = max(nav.wait_seconds, 30 * 60)
+        try:
+            if have_credentials:
+                fresh = session.ensure_logged_in(nav)
                 console.print(
-                    "[green]Security check completed.[/] Now log in, then close the window."
+                    "[green]Signed in to Trac.[/]" if fresh else "[green]Already signed in.[/]"
                 )
-        session.wait_until_closed(context)
-    console.print("[green]Browser closed; session saved.[/]")
+            else:
+                nav.goto(session.sel.LOGIN.dashboard_url)
+                console.print("Sign in in the browser window, then close it.")
+                session.wait_until_closed(context)
+        except session.BlockDetected as exc:
+            err.print(f"[red]{exc}[/]")
+            raise typer.Exit(1) from None
+        except (session.LoginFailed, session.CredentialsMissing, session.SiteChanged) as exc:
+            err.print(f"[red]{exc}[/]")
+            raise typer.Exit(1) from None
+    console.print("[green]Session saved.[/]")
+
+
+@app.command()
+def search(
+    filter_name: str | None = typer.Option(
+        None, "--filter", help="Run only this saved filter set."
+    ),
+    sector: str | None = typer.Option(
+        None, help="Search once without a saved filter set: sector, e.g. 'Medical & Dental'."
+    ),
+    keyword: list[str] = typer.Option([], "--keyword", "-k", help="Keyword (repeatable)."),
+    grade: list[str] = typer.Option([], "--grade", help="Grade label (repeatable)."),
+    place: list[str] = typer.Option([], "--place", help="Location label (repeatable)."),
+    occupation: str | None = typer.Option(None, help="Occupation label."),
+    pages: int | None = typer.Option(None, min=1, help="Result pages per search."),
+    show: int = typer.Option(10, min=0, help="How many matching jobs to list."),
+    save: bool = typer.Option(False, help="Add new jobs to your TracPilot queue."),
+    headed: bool | None = typer.Option(
+        None, "--headed/--headless", help="Show the browser (default: your settings)."
+    ),
+) -> None:
+    """Search for jobs now with your filter sets and list what matches (nothing is drafted)."""
+    from tracpilot.config import FilterSet, Location
+    from tracpilot.trac import search as trac_search
+    from tracpilot.trac import session
+
+    settings, layout = _trac_context()
+    if sector or keyword:
+        filter_sets = [
+            FilterSet(
+                name="command line",
+                sector=sector,
+                occupation=occupation,
+                grades=grade,
+                keywords=keyword,
+                locations=[Location(place=p) for p in place],
+            )
+        ]
+    else:
+        filter_sets = [f for f in settings.filters if filter_name in (None, f.name)]
+    if not filter_sets:
+        err.print(
+            "No filter sets to run. Pass --sector and --keyword, or add filter sets to your "
+            "settings." + (f" (No filter set is called '{filter_name}'.)" if filter_name else "")
+        )
+        raise typer.Exit(2)
+    if save and layout is None:
+        err.print("--save needs a data folder: run `tracpilot setup` first.")
+        raise typer.Exit(2)
+
+    visible = settings.trac_browser.visible if headed is None else headed
+    record = _event_recorder(layout, "tracpilot search")
+    found: dict[str, trac_search.JobSummary] = {}
+    excluded = 0
+    with session.open_context(headed=visible) as context:
+        nav = session.Navigator.for_run(
+            session.first_page(context),
+            settings,
+            headed=visible,
+            notify=console.print,
+            on_event=record,
+        )
+        for fs in filter_sets:
+            try:
+                outcome = trac_search.run_filter_set(
+                    nav,
+                    fs,
+                    max_pages=pages or settings.limits.max_search_pages,
+                    progress=lambda m, n=fs.name: console.print(f"[dim]{n}:[/] {m}"),
+                )
+            except (trac_search.SearchOptionNotFound, ValueError) as exc:
+                err.print(f"[red]{fs.name}: {exc}[/]")
+                raise typer.Exit(1) from None
+            except (session.BlockDetected, session.SiteChanged) as exc:
+                err.print(f"[red]{exc}[/]")
+                raise typer.Exit(1) from None
+            excluded += len(outcome.excluded)
+            for job in outcome.jobs:
+                kept = found.setdefault(job.vacancy_id, job)
+                for name in job.filter_sets:
+                    if name not in kept.filter_sets:
+                        kept.filter_sets.append(name)
+
+    jobs = list(found.values())
+    console.print(
+        f"[bold]{len(jobs)}[/] matching jobs"
+        + (f" ({excluded} left out by your filter rules)" if excluded else "")
+    )
+    if jobs and show:
+        table = Table(show_lines=False)
+        for col in ("Ref", "Job", "Grade", "Employer", "Location", "Salary"):
+            table.add_column(col, overflow="fold")
+        for job in jobs[:show]:
+            table.add_row(
+                job.vacancy_id,
+                job.title,
+                job.grade or "",
+                job.employer or "",
+                job.location or "",
+                job.salary_text or "",
+            )
+        console.print(table)
+    if save and layout:
+        with db.open_db(layout.db_path) as conn:
+            new = sum(db.upsert_job(conn, j.vacancy_id, **j.db_fields())[1] for j in jobs)
+        console.print(f"Saved: {new} new job(s) added to your queue.")
 
 
 @app.command("dev-capture", hidden=True)
