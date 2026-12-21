@@ -144,7 +144,7 @@ def test_export(data_dir: Path) -> None:
 
 
 def test_doctor_reports_and_exits_nonzero_on_failure(monkeypatch) -> None:
-    def fake_checks():
+    def fake_checks(probe_claude=False):
         return [
             doctor.Check("Python", doctor.Level.OK, "3.12"),
             doctor.Check("Data folder", doctor.Level.FAIL, "not set up", "Run `tracpilot setup`."),

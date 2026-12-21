@@ -42,6 +42,8 @@ class Context:
     layout: paths.DataLayout | None = None
     settings: Settings | None = None
     keychain_ok: bool = False
+    # Send a tiny request to each configured Claude backend (off in tests and --offline).
+    probe_claude: bool = False
     extra: dict[str, object] = field(default_factory=dict)
 
 
@@ -222,12 +224,41 @@ def _check_claude_code(ctx: Context) -> Check:
     if ctx.settings and ctx.settings.claude_path is None:
         level = Level.WARN
         detail += " (path not saved; scheduled runs may not find it)"
-    return Check(
-        "Claude Code",
-        level,
-        detail + "; sign-in test call arrives in Phase 5",
-        "Run `tracpilot setup` to save the path." if level is Level.WARN else "",
-    )
+    fix = "Run `tracpilot setup` to save the path." if level is Level.WARN else ""
+    if ctx.probe_claude:
+        from tracpilot.drafting.backends.claude_code import ClaudeCodeBackend
+
+        problem = probe_backend(ClaudeCodeBackend(exe, default_model=_drafter(ctx)))
+        if problem:
+            return Check(
+                "Claude Code",
+                Level.FAIL,
+                f"{detail}; test request failed: {problem}",
+                "Run `claude` once and sign in, then `tracpilot setup --only claude`.",
+            )
+        detail += "; test request answered"
+    return Check("Claude Code", level, detail, fix)
+
+
+def _drafter(ctx: Context) -> str:
+    return (ctx.settings or Settings()).models.drafter
+
+
+def probe_backend(backend) -> str | None:
+    """Send a tiny request; return a short problem description, or None if it worked."""
+    from tracpilot.drafting.backends.base import BackendError
+
+    schema = {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"],
+        "additionalProperties": False,
+    }
+    try:
+        backend.generate_json("Reply with ok=true.", "Test.", schema)
+    except BackendError as exc:
+        return str(exc)
+    return None
 
 
 def _check_api_key(ctx: Context) -> Check:
@@ -240,7 +271,19 @@ def _check_api_key(ctx: Context) -> Check:
             "not stored",
             "Run `tracpilot setup` (Claude access step).",
         )
-    return Check("Anthropic API key", Level.OK, "stored; validity test arrives in Phase 5")
+    if ctx.probe_claude:
+        from tracpilot.drafting.backends.anthropic_api import AnthropicApiBackend
+
+        problem = probe_backend(AnthropicApiBackend(default_model=_drafter(ctx)))
+        if problem:
+            return Check(
+                "Anthropic API key",
+                Level.FAIL,
+                f"test request failed: {problem}",
+                "Check the key and credits, then `tracpilot setup --only claude`.",
+            )
+        return Check("Anthropic API key", Level.OK, "stored; test request answered")
+    return Check("Anthropic API key", Level.OK, "stored (not tested: --offline)")
 
 
 def check_backends(ctx: Context) -> list[Check]:
@@ -337,8 +380,8 @@ ALL_CHECKS: list[CheckFn] = [
 ]
 
 
-def run_checks(checks: list[CheckFn] | None = None) -> list[Check]:
-    ctx = Context()
+def run_checks(checks: list[CheckFn] | None = None, *, probe_claude: bool = False) -> list[Check]:
+    ctx = Context(probe_claude=probe_claude)
     results: list[Check] = []
     for fn in checks or ALL_CHECKS:
         try:

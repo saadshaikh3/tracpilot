@@ -92,7 +92,9 @@ filters, notifications and schedule steps are added in later phases.[/]"""
 
 class SetupStep(StrEnum):
     data = "data"
+    cv = "cv"
     trac = "trac"
+    claude = "claude"
 
 
 def _step_data(data_dir: Path | None, yes: bool) -> None:
@@ -166,13 +168,215 @@ def _step_trac() -> None:
     )
 
 
+CLAUDE_INTRO = """\
+TracPilot uses Claude to read your CV and draft applications. Choose how it reaches Claude:
+
+  1. Your Claude subscription, through Claude Code (recommended if you have Pro or Max).
+     Scheduled runs use your plan's allowance for non-interactive use; if it runs out, the
+     remaining drafts wait for the next run.
+  2. An Anthropic API key from console.anthropic.com, billed separately from any
+     subscription.
+"""
+
+
+def _settings_for_edit() -> tuple[paths.DataLayout, Settings]:
+    data_dir = paths.read_data_dir()
+    if data_dir is None:
+        err.print("[red]Set up the data folder first: `tracpilot setup --only data`.[/]")
+        raise typer.Exit(1)
+    layout = paths.DataLayout(data_dir)
+    try:
+        settings = load_settings(layout.settings_file)
+    except SettingsError as exc:
+        err.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from None
+    return layout, settings
+
+
+def _test_backend(backend) -> bool:
+    from tracpilot.drafting.backends.base import BackendError
+
+    schema = {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"],
+        "additionalProperties": False,
+    }
+    with console.status("Sending a tiny test request to Claude..."):
+        try:
+            result = backend.generate_json("Reply with ok=true.", "Test.", schema)
+        except BackendError as exc:
+            err.print(f"[red]{exc}[/]")
+            return False
+    console.print(f"[green]Claude answered[/] ({result.model}).")
+    return True
+
+
+def _setup_claude_code(settings: Settings) -> bool:
+    from tracpilot.drafting.backends.claude_code import ClaudeCodeBackend, find_claude
+
+    exe = find_claude(settings.claude_path)
+    while exe is None:
+        console.print(
+            "Claude Code isn't installed (or isn't on PATH). Install it with Anthropic's "
+            "official installer, from https://claude.com/claude-code, then sign in by "
+            "running [bold]claude[/] once in a new terminal."
+        )
+        if not Confirm.ask("Check again?", default=True):
+            return False
+        exe = find_claude(settings.claude_path)
+    settings.claude_path = exe
+    console.print(f"Found Claude Code: {exe}")
+    console.print(
+        "If you haven't signed in yet, run [bold]claude[/] in another terminal and sign in "
+        "in your browser, then come back here."
+    )
+    backend = ClaudeCodeBackend(exe, default_model=settings.models.drafter)
+    while not _test_backend(backend):
+        if not Confirm.ask("Sign in to Claude Code, then try again?", default=True):
+            return False
+    return True
+
+
+def _setup_api_key(settings: Settings) -> bool:
+    from tracpilot.drafting.backends.anthropic_api import AnthropicApiBackend
+
+    key = secrets.SecretKey.ANTHROPIC_API_KEY
+    try:
+        if not secrets.has_secret(key) or Confirm.ask(
+            "An API key is already in the keychain. Replace it?", default=False
+        ):
+            value = ""
+            while not value.startswith("sk-"):
+                value = Prompt.ask("Anthropic API key (hidden as you type)", password=True).strip()
+            secrets.set_secret(key, value)
+    except secrets.KeychainError as exc:
+        err.print(f"[red]{exc}[/]")
+        return False
+    cap = Prompt.ask(
+        "Monthly spend cap in US dollars (blank for none)",
+        default=""
+        if settings.monthly_spend_cap_usd is None
+        else str(settings.monthly_spend_cap_usd),
+    ).strip()
+    settings.monthly_spend_cap_usd = float(cap) if cap else None
+    return _test_backend(AnthropicApiBackend(default_model=settings.models.drafter))
+
+
+def _step_claude() -> None:
+    console.rule("Claude access")
+    layout, settings = _settings_for_edit()
+    console.print(CLAUDE_INTRO)
+    choice = Prompt.ask(
+        "Which one?",
+        choices=["1", "2"],
+        default="2" if settings.backend == "anthropic_api" else "1",
+    )
+    backend = "claude_code" if choice == "1" else "anthropic_api"
+    ok = _setup_claude_code(settings) if backend == "claude_code" else _setup_api_key(settings)
+    if not ok:
+        console.print("Claude access isn't working yet. Rerun `tracpilot setup --only claude`.")
+        return
+    settings.backend = backend
+    other = "anthropic_api" if backend == "claude_code" else "claude_code"
+    if settings.fallback_backend == backend:
+        settings.fallback_backend = None
+    if Confirm.ask(
+        f"Also set up {'an API key' if other == 'anthropic_api' else 'Claude Code'} as a "
+        "fallback, for when the first one isn't available?",
+        default=settings.fallback_backend == other,
+    ):
+        ok = _setup_claude_code(settings) if other == "claude_code" else _setup_api_key(settings)
+        settings.fallback_backend = other if ok else None
+    save_settings(settings, layout.settings_file)
+    console.print("[green]Saved.[/]")
+
+
+def _step_cv(cv_path: Path | None) -> None:
+    from tracpilot.drafting.backends.base import BackendError, make_backend
+    from tracpilot.profile import cv_import, review
+    from tracpilot.profile.models import load_profile, save_profile
+
+    console.rule("Your CV and profile")
+    layout, settings = _settings_for_edit()
+    asker = review.RichAsker(console)
+    existing = load_profile(layout.profile_json)
+
+    if (
+        existing is not None
+        and cv_path is None
+        and not Confirm.ask(
+            "You already have a profile. Import a new CV? (No keeps your profile and lets you "
+            "review it.)",
+            default=False,
+        )
+    ):
+        profile = existing
+        flagged: set[str] = set()
+    else:
+        while True:
+            if cv_path is None:
+                answer = Prompt.ask("Path to your CV (PDF, DOCX or TXT)").strip().strip('"')
+                cv_path = Path(answer).expanduser()
+            try:
+                text = cv_import.extract_text(cv_path)
+                break
+            except cv_import.CVReadError as exc:
+                err.print(f"[red]{exc}[/]")
+                cv_path = None
+        stored = cv_import.store_cv(layout.cv, cv_path)
+        console.print(f"Copied your CV to {stored}")
+        with db.open_db(layout.db_path) as conn:
+            backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
+            with console.status("Reading your CV with Claude (this can take a minute)..."):
+                try:
+                    profile = cv_import.profile_from_cv(
+                        backend, text, on_usage=lambda g: db.record_usage(conn, g, "cv_import")
+                    )
+                except BackendError as exc:
+                    err.print(f"[red]{exc}[/]")
+                    err.print("Check Claude access with `tracpilot setup --only claude`.")
+                    raise typer.Exit(1) from None
+        if existing is not None:
+            # A new CV shouldn't lose answers only the applicant can give.
+            profile.equal_opportunities = existing.equal_opportunities
+            if not profile.referees:
+                profile.referees = existing.referees
+            if not profile.gaps:
+                profile.gaps = existing.gaps
+        flagged = {u.path for u in cv_import.unverified_facts(profile, text)}
+        if flagged:
+            console.print(
+                f"[yellow]{len(flagged)} details couldn't be found word for word in your CV. "
+                "They're marked [!] below; please check them.[/]"
+            )
+
+    console.print(
+        "\nCheck each section. Everything here may be used in applications you submit, so it "
+        "must be accurate."
+    )
+    review.review_profile(asker, profile, flagged)
+    remaining = review.answer_missing(asker, profile)
+    review.ask_equal_opportunities(asker, profile)
+    save_profile(layout.profile_json, profile)
+    console.print(f"[green]Profile saved:[/] {layout.profile_json}")
+    if remaining:
+        console.print(
+            f"{remaining} details are still missing. Drafts that need them will ask you in the "
+            "review screen, or rerun `tracpilot setup --only cv`."
+        )
+
+
 @app.command()
 def setup(
     data_dir: Path | None = typer.Option(
         None, "--data-dir", help="Use this data folder without asking.", file_okay=False
     ),
     only: list[SetupStep] | None = typer.Option(
-        None, "--only", help="Run only these steps (repeatable): data, trac."
+        None, "--only", help="Run only these steps (repeatable): data, claude, cv, trac."
+    ),
+    cv: Path | None = typer.Option(
+        None, "--cv", help="Import this CV without asking.", dir_okay=False
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask for confirmation."),
 ) -> None:
@@ -184,6 +388,10 @@ def setup(
     elif paths.read_data_dir() is None:
         err.print("[red]Set up the data folder first: `tracpilot setup --only data`.[/]")
         raise typer.Exit(1)
+    if SetupStep.claude in steps:
+        _step_claude()
+    if SetupStep.cv in steps:
+        _step_cv(cv)
     if SetupStep.trac in steps:
         _step_trac()
     console.print("Next: run [bold]tracpilot doctor[/] to check everything.")
@@ -571,11 +779,13 @@ def doctor_cmd(
     rebuild_index: bool = typer.Option(
         False, "--rebuild-index", help="Rebuild tracpilot.db from the data folder files."
     ),
+    offline: bool = typer.Option(False, "--offline", help="Don't send a test request to Claude."),
 ) -> None:
     """Check Python, browser, keychain, Claude access, Trac login, schedule and paths."""
     if rebuild_index:
         _not_built("doctor --rebuild-index", 8, "archive")
-    results = doctor.run_checks()
+    with console.status("Running checks (including a tiny test request to Claude)..."):
+        results = doctor.run_checks(probe_claude=not offline)
     table = Table(show_header=True, header_style="bold")
     table.add_column("Check")
     table.add_column("Result")

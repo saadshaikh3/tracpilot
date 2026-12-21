@@ -516,3 +516,39 @@ def session_summary(conn: sqlite3.Connection, now: datetime | None = None) -> di
         "checks_shown": len(shown),
         "typical_check_gap_days": median,
     }
+
+
+# --------------------------------------------------------------------------- Claude usage
+
+
+def record_usage(conn: sqlite3.Connection, generation: Any, purpose: str) -> None:
+    """Record the tokens one Claude call used (for the spend cap and the dashboard)."""
+    with conn:
+        conn.execute(
+            "INSERT INTO usage (created_at, backend, model, purpose, input_tokens, output_tokens,"
+            " cache_read_tokens, cache_write_tokens, est_cost_usd)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                now_iso(),
+                generation.backend,
+                generation.model,
+                purpose,
+                generation.input_tokens,
+                generation.output_tokens,
+                generation.cache_read_tokens,
+                generation.cache_write_tokens,
+                generation.cost_usd,
+            ),
+        )
+
+
+def api_spend_this_month(conn: sqlite3.Connection, now: datetime | None = None) -> float:
+    """Estimated Anthropic API spend so far this calendar month (Claude Code use excluded:
+    it is covered by the applicant's plan)."""
+    month = (now or datetime.now(UTC)).strftime("%Y-%m")
+    row = conn.execute(
+        "SELECT COALESCE(SUM(est_cost_usd), 0) FROM usage"
+        " WHERE backend = 'anthropic_api' AND substr(created_at, 1, 7) = ?",
+        (month,),
+    ).fetchone()
+    return float(row[0])

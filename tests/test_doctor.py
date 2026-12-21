@@ -85,3 +85,34 @@ def test_crashing_check_is_reported_not_raised() -> None:
 def test_later_phase_checks_skip() -> None:
     assert doctor.check_trac_login(Context()).level is Level.SKIP
     assert doctor.check_schedule(Context()).level is Level.SKIP
+
+
+def test_backend_probe_reports_failures(monkeypatch) -> None:
+    from tracpilot.drafting.backends.base import BackendError, FailureKind
+
+    secrets.set_secret(secrets.SecretKey.ANTHROPIC_API_KEY, "k")
+    ctx = Context(settings=Settings(backend="anthropic_api"), keychain_ok=True, probe_claude=True)
+    monkeypatch.setattr(doctor, "probe_backend", lambda backend: None)
+    [c] = doctor.check_backends(ctx)
+    assert c.level is Level.OK and "answered" in c.detail
+
+    monkeypatch.setattr(
+        doctor, "probe_backend", lambda backend: str(BackendError(FailureKind.AUTH, "bad key"))
+    )
+    [c] = doctor.check_backends(ctx)
+    assert c.level is Level.FAIL and "bad key" in c.detail
+
+
+def test_probe_backend_returns_problem_text() -> None:
+    from tracpilot.drafting.backends.base import BackendError, FailureKind, Generation
+
+    class Ok:
+        def generate_json(self, *a, **k):
+            return Generation({"ok": True}, "x", "m")
+
+    class Broken:
+        def generate_json(self, *a, **k):
+            raise BackendError(FailureKind.USAGE_LIMIT)
+
+    assert doctor.probe_backend(Ok()) is None
+    assert "allowance" in doctor.probe_backend(Broken())
