@@ -56,13 +56,16 @@ tracpilot/
 │   ├── paths.py               # data folder (§8.6) + platformdirs for config/logs/browser profile
 │   ├── db.py                  # SQLite schema + queries
 │   ├── profile/
-│   │   ├── cv_import.py       # PDF/DOCX/TXT → structured profile via Claude
+│   │   ├── cv_import.py       # PDF/DOCX/TXT → text; CV-only extraction
+│   │   ├── sources.py         # gather profile sources: CV, documents folder, past Trac applications (§8.7)
+│   │   ├── builder.py         # build / refresh the profile from sources; pending changes (§8.7)
 │   │   └── models.py          # ApplicantProfile, Employment, Education, Registration, Referee
 │   ├── trac/
 │   │   ├── selectors.py       # ALL CSS/ARIA selectors in one place
 │   │   ├── session.py         # login, session reuse, block detection
 │   │   ├── search.py          # run saved filters, parse results
 │   │   ├── job_page.py        # parse advert, job description, person spec (+ attached PDFs)
+│   │   ├── past_applications.py # download submitted applications and their documents (§8.7)
 │   │   ├── form_reader.py     # discover the application form's sections and fields
 │   │   └── form_filler.py     # fill and submit; screenshot every page
 │   ├── drafting/
@@ -107,6 +110,7 @@ tracpilot/
 | `tracpilot setup` | Interactive wizard (§5). Safe to rerun; it edits existing settings. |
 | `tracpilot run` | Runs the daily pipeline now. Flags: `--dry-run` (search and draft, never submit), `--headed`, `--limit N`. |
 | `tracpilot review` | Opens the local web app (review queue, dashboard, insights) in the default browser. Alias: `tracpilot dashboard`. |
+| `tracpilot import-applications` | Downloads submitted applications (and their documents) from the Trac account into the data folder and refreshes the profile from them (§8.7). `--all` re-imports everything; `--no-profile` only downloads. |
 | `tracpilot sync-status` | Reconciles application statuses from the Trac account now (§10.3). |
 | `tracpilot insights` | Runs the outcome analysis now and updates the playbook (§10.4). |
 | `tracpilot submit` | Submits all approved drafts. `--id` submits one. |
@@ -125,7 +129,7 @@ tracpilot/
 Steps, each skippable on reruns:
 
 1. **Welcome and consent.** Explain what the tool does and the approval-before-submit default. Explain that the applicant is responsible for everything submitted in their name.
-2. **CV import.** Ask for a CV path (PDF, DOCX or TXT). Extract the text, then send it to Claude to produce a structured `ApplicantProfile` (§8.1). Show the result field by field and let the applicant correct it. Ask explicitly for anything Trac forms usually need that CVs often lack: full employment dates (month/year), reasons for leaving, gaps in employment with explanations, professional registration numbers and expiry, right to work in the UK, driving licence, referees (name, role, organisation, email, phone, relationship, whether they can be contacted before interview), equal-opportunities answers (optional, stored only if given; default "prefer not to say").
+2. **Profile sources.** Ask where the applicant's details should come from (§8.7): **past applications on Trac** (recommended for anyone who has applied through Trac before; needs the Trac account step first), **a CV or a folder of documents** (CV, certificates, notes), or **both**. Neither is required on its own, but at least one source must exist. Extract the text from every source, then send it to Claude to produce a structured `ApplicantProfile` (§8.1). Show the result field by field and let the applicant correct it. Ask explicitly for anything Trac forms usually need that CVs often lack: full employment dates (month/year), reasons for leaving, gaps in employment with explanations, professional registration numbers and expiry, right to work in the UK, driving licence, referees (name, role, organisation, email, phone, relationship, whether they can be contacted before interview), equal-opportunities answers (optional, stored only if given; default "prefer not to say").
 3. **Trac account.** Ask for the Trac email address and password (masked input) and store both in the keychain. Then test the login in a headless browser. If MFA or a CAPTCHA appears, tell the applicant to run `tracpilot login --headed`.
 4. **Claude access.** Offer the two backends from §7.0:
    - **Claude subscription via Claude Code** (recommended if they have Pro or Max). Check that `claude` is on PATH; if it isn't, offer to install Claude Code with Anthropic's official installer. Then have them run `claude` once and sign in in their browser (the wizard waits and rechecks). Validate with a tiny `claude -p` test call. Explain that scheduled use draws on their plan's monthly allowance for non-interactive use, and that a run will pause the remaining drafts if that allowance runs out.
@@ -146,9 +150,10 @@ Steps, each skippable on reruns:
 1. **Lock.** Acquire a file lock so two runs never overlap.
 2. **Preflight.** Check the network and keychain entries. Open the persistent browser context.
 3. **Session.** Reuse saved cookies; if they've expired, log in with keychain credentials. Detect block pages (§9) and stop if one appears.
+3a. **Refresh the profile.** Check My applications for submitted applications not yet in the data folder (made by TracPilot or by the applicant outside it), download them and their documents, and update the profile from them (§8.7). This is how a new certification or post declared in a recent application reaches later applications.
 4. **Search.** For each filter set, run the search on Trac, paginate, and parse every result into a `Job` (§8.2). Upsert into SQLite keyed on Trac's job reference; skip jobs already seen, applied to, or closing too soon. Apply local filters as a second pass (excluded keywords, salary floor, trusts).
 5. **Fetch details.** For each new job, open the advert, extract the full description, person specification and any attached job description / person spec PDFs (download them into the job's archive folder and extract text).
-6. **Read the form.** Click "Apply" (or the equivalent) and walk the application form **without submitting**, recording every section, field label, field type, required flag, options and character/word limits into a `FormSchema` (§8.3). Save the draft on Trac if the form supports it. Many trusts use different forms, so never hard-code a form layout.
+6. **Read the form.** Click "Apply" (or the equivalent). Trac first asks short eligibility questions on the advert page ("Start your application": current employee, immigration status, NHS experience, registration status, exam passes, privacy notice); answer them only from profile facts, and stop with `needs_input` if one can't be answered truthfully from the profile (the privacy-notice box is ticked only when the applicant has accepted it in setup). This creates a draft application on Trac with a "Getting started" choice: pick **Use a recent application** (the most recent submitted one, so Trac copies the latest declared details itself), or **Use online CV** / **Blank form** if there is no submitted application. Then walk the application form **without submitting**, recording every section, field label, field type, required flag, options and character/word limits into a `FormSchema` (§8.3). Save the draft on Trac if the form supports it. Many trusts use different forms, so never hard-code a form layout.
 7. **Draft.** Call the drafter (§7) with profile + job + form schema + retrieved past examples. Validate the draft (§7.4).
 8. **Queue.** Store the draft as `drafted` (or `needs_input` if validation found missing facts). In auto-submit mode, drafts that pass every check move straight to `approved`.
 9. **Submit approved.** For every `approved` draft (including ones approved through the review UI since the last run), fill in the form, screenshot each page before moving on, submit, then capture the confirmation page and the reference number. Mark as `submitted`. On any error, mark as `failed` with the reason and a screenshot, and continue with the next one.
@@ -180,7 +185,7 @@ All Claude calls (CV import, drafting, regeneration) go through one `DraftingBac
 `tracpilot doctor` tests whichever backend(s) are configured.
 
 ### 7.1 Inputs
-- The applicant profile (structured JSON) and the raw CV text.
+- The applicant profile (structured JSON) and the source text it was built from (CV, documents, past applications; §8.7).
 - The job: title, band, trust, location, the full advert, the job description and the person specification text.
 - The form schema: every free-text field with its label and limit.
 - 2 or 3 past applications chosen by §7.2.
@@ -233,7 +238,7 @@ Personal details (name, contact, address), right to work, professional registrat
 `trac_ref`, title, trust, site, location, band, salary range, contract type, hours, closing date, advert URL, application URL, description text, person spec text, attachment paths, filter set matched, first seen at, status.
 
 ### 8.3 FormSchema
-List of sections → fields: label, type (text, textarea, select, radio, checkbox, date, file), required, options, limit (type + value), the Playwright locator to use, and whether the field is pre-filled from the Trac account profile (if so, don't overwrite it unless it's empty).
+List of sections → fields: label, type (text, textarea, select, radio, checkbox, date, file), required, options, limit (type + value), the Playwright locator to use, and whether the field is pre-filled (from the Trac account profile, or copied by Trac from the recent application chosen in "Getting started"); a pre-filled value is kept unless it is empty or contradicts the profile, in which case the draft is flagged for the applicant rather than silently changed.
 
 ### 8.4 ApplicationDraft
 Field values keyed by field id, supporting statement, criteria coverage, missing info, claims, model used, token counts, created at, edited by the applicant (bool), approved at.
@@ -250,18 +255,23 @@ Field values keyed by field id, supporting statement, criteria coverage, missing
 ├── screenshots/            # one per form page + confirmation
 └── outcome.json
 ```
+Applications imported from Trac (§8.7) use the same folder name pattern (date submitted) and contain `trac_copy/` (the submitted form as `application.html` and readable `application.md`, plus `meta.json` with Trac's application ID, reference, status and dates) and `attachments/` (documents attached to that application).
+
 Keep it human-readable so the applicant can open it in any file browser.
 
 ### 8.6 Data folder (single source of truth)
 Everything the applicant owns lives under one folder chosen at setup; its path is the only thing stored in the app config. Moving or backing up this folder moves or backs up everything.
 ```
 <data>/
-├── cv/                     # original CV files (every version, dated)
+├── cv/                     # original CV files (every version, dated); optional
 ├── profile/
 │   ├── profile.json        # ApplicantProfile (§8.1)
+│   ├── sources.json        # which sources the profile was built from (§8.7)
+│   ├── pending_changes.json # changes found in new sources, waiting for the applicant (§8.7)
+│   ├── history/            # every previous profile.json
 │   └── answers.json        # answers to missing_info questions, reused automatically
 ├── context/                # anything else the applicant wants used: certificates text, notes, career highlights (.md/.txt/.pdf)
-├── applications/           # one folder per application (§8.5)
+├── applications/           # one folder per application (§8.5), including ones imported from Trac (§8.7)
 ├── learning/
 │   ├── playbook.md         # current improvement guidance (§10.4)
 │   ├── playbook_history/   # every previous version, dated
@@ -271,6 +281,19 @@ Everything the applicant owns lives under one folder chosen at setup; its path i
 └── tracpilot.db            # SQLite index of jobs, applications, statuses, runs, metrics
 ```
 The SQLite database is an index: it must be rebuildable from the files (`tracpilot doctor --rebuild-index`).
+
+### 8.7 Profile sources (decided 2026-12-22)
+Many applicants have no up-to-date CV in a folder but have already submitted many applications on Trac, and those applications hold everything later applications need: personal details, right to work, registration, employment and education history with dates, courses, referees, supporting statements and attached documents. So the profile can be built from any of these sources, and the applicant chooses which in setup:
+1. **Past applications on Trac** (default when the applicant has submitted ones). TracPilot opens My applications, and for each submitted application (status other than Draft) opens it read-only, saves the submitted form and downloads its attached documents into the data folder (§8.5). It never edits, withdraws or resubmits a past application.
+2. **A CV and/or a documents folder** chosen by the applicant (CV, certificates, course records, notes), copied into `<data>/cv/` and `<data>/context/`.
+
+Rules:
+- **Newest wins.** Sources are given to Claude newest first. A fact in a more recent submitted application supersedes the same fact in an older one (for example a new post, a renewed registration, a newly completed course). Only the most recent few submitted applications (default 3, `profile_sources.recent_applications`) are used to build the profile, because Trac copies each application from the previous one; older ones are kept for retrieval (§7.2).
+- **Truthfulness still applies (§1.2).** Facts come only from the sources; every name, number and date in the profile must be findable in a source, and anything that isn't is flagged for the applicant. Submitted applications count as the applicant's own declarations, but the applicant still reviews the profile in setup.
+- **Refreshing.** Each run (pipeline step 3a) imports newly submitted applications. Facts that fill an empty field or add a new list item (a new course, a new post) are applied automatically and listed in the run notification. Facts that would change a value already in the profile are saved to `profile/pending_changes.json` and shown to the applicant (`tracpilot status`, the notification and the web app) to accept or reject; the profile is never silently overwritten, and values the applicant corrected by hand are never replaced automatically.
+- **Retrieval.** Imported applications become examples for §7.2 with their Trac outcome (Interview → interview, Unsuccessful → rejected, so never a positive example). Their supporting statements are adapted, never copied word for word (§7.3).
+- **Drafting on Trac.** When starting a new application, choose "Use a recent application" so Trac copies the latest declared details itself (§6 step 6); TracPilot then only fills empty fields and writes the job-specific text.
+- **Selectors.** The read-only view of a submitted application and its document links must be discovered on the real site like everything else (§9); until then the importer saves the whole page and every linked document it finds, so the first real import provides the fixtures.
 
 ---
 
@@ -312,7 +335,7 @@ A home page the applicant actually wants to open:
 
 ### 10.3 Status reconciliation
 - Daily (and on `tracpilot sync-status`), log in to Trac, open **My applications**, and parse each application's current status and any dates (interview invitations, outcome dates). Discover the selectors on the real page in Phase 2, like everything else.
-- Match rows to local applications by Trac reference, falling back to job title + trust + date applied. Unmatched rows (applications made outside TracPilot) are imported as `external_applied` so the dashboard is complete, but they're not used as learning examples unless the applicant marks them as such.
+- Match rows to local applications by Trac reference, falling back to job title + trust + date applied. Unmatched rows (applications made outside TracPilot) are imported as `external_applied` so the dashboard is complete. If the applicant chose past applications as a profile source (§8.7), their submitted applications are downloaded and used as examples (rejected ones never as positive examples); otherwise they're not used as learning examples unless the applicant marks them as such.
 - Map Trac's wording to TracPilot statuses (`submitted`, `under_review`, `shortlisted`, `interview`, `offer`, `rejected`, `withdrawn`, `closed_no_response`) in one mapping table; unknown wording is stored raw and shown for the applicant to map once.
 - Keep a status history (timestamp, old → new, source = trac | manual). Status changes to shortlisted, interview or offer trigger a notification.
 - Applications Trac deletes after its retention period keep their local record.
@@ -384,8 +407,8 @@ Write the README for a non-technical applicant: what it does, the install comman
 
 1. **Skeleton.** Repo layout, pyproject, config, paths, keyring wrapper, SQLite schema, CLI stubs, `doctor`. Tests pass, ruff clean.
 2. **Trac discovery (with the user, headed browser).** Log in with the user's own account (they type the password into the wizard or keyring prompt, never into the chat), find selectors for login, search, results, advert and the application form. Save scrubbed HTML fixtures. Write `selectors.py`, `session.py` and `search.py` with tests against the fixtures.
-3. **Profile import.** CV parsing, the structured profile, and the correction flow in the wizard.
-4. **Job details + form reading.** Advert parsing, attachment download, `FormSchema` discovery on at least 3 different trusts' forms.
+3. **Profile import.** Profile sources (§8.7): past Trac applications and/or a CV or documents folder, the structured profile, the correction flow in the wizard, and the refresh with pending changes.
+4. **Job details + form reading.** Advert parsing, attachment download, the "Start your application" eligibility questions and "Getting started" choice, `FormSchema` discovery on at least 3 different trusts' forms, and confirming the selectors for viewing a submitted application (§8.7).
 5. **Drafting.** Prompts, retrieval, structured output, validation. Show the user 2 sample drafts for real jobs before moving on.
 6. **Local web app:** review queue, then the dashboard with status reconciliation.
 7. **Submission.** Form filling with screenshots. First test end-to-end on a real job **with the user watching in headed mode**, and only submit if the user says to for that specific job.

@@ -31,7 +31,7 @@ class CVReadError(ValueError):
     """The CV couldn't be read as text."""
 
 
-def extract_text(path: Path) -> str:
+def extract_text(path: Path, min_chars: int = MIN_TEXT_CHARS) -> str:
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED:
         raise CVReadError(
@@ -47,12 +47,22 @@ def extract_text(path: Path) -> str:
     else:
         text = path.read_text(encoding="utf-8", errors="replace")
     text = _tidy(text)
-    if len(text) < MIN_TEXT_CHARS:
+    if len(text) < min_chars:
         raise CVReadError(
             f"Couldn't find enough text in {path.name}. If it's a scanned PDF, please use a "
             "Word (.docx) or text version of your CV instead."
         )
     return text
+
+
+def read_document_text(path: Path) -> str | None:
+    """Text of any supported document, or None (unsupported, unreadable or empty)."""
+    if path.suffix.lower() not in SUPPORTED:
+        return None
+    try:
+        return extract_text(path, min_chars=1)
+    except CVReadError:
+        return None
 
 
 def _pdf_text(path: Path) -> str:

@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class AppStatus(StrEnum):
@@ -230,6 +230,20 @@ CREATE TABLE IF NOT EXISTS session_events (
     note   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_session_events_kind ON session_events(kind, at);
+
+-- Schema v3: submitted applications downloaded from Trac (profile sources, §8.7).
+CREATE TABLE IF NOT EXISTS trac_imports (
+    application_id  TEXT PRIMARY KEY,
+    job_ref         TEXT,
+    title           TEXT NOT NULL,
+    employer        TEXT,
+    status_raw      TEXT NOT NULL,
+    status_date     TEXT,
+    archive_dir     TEXT NOT NULL,
+    documents       INTEGER NOT NULL DEFAULT 0,
+    text_chars      INTEGER NOT NULL DEFAULT 0,
+    imported_at     TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS meta (
     key    TEXT PRIMARY KEY,
@@ -552,3 +566,51 @@ def api_spend_this_month(conn: sqlite3.Connection, now: datetime | None = None) 
         (month,),
     ).fetchone()
     return float(row[0])
+
+
+# --------------------------------------------------------------------------- Trac imports (§8.7)
+
+
+def record_import(conn: sqlite3.Connection, imported: Any) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO trac_imports (application_id, job_ref, title, employer, status_raw,"
+            " status_date, archive_dir, documents, text_chars, imported_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(application_id) DO UPDATE SET job_ref=excluded.job_ref,"
+            " title=excluded.title, employer=excluded.employer, status_raw=excluded.status_raw,"
+            " status_date=excluded.status_date, archive_dir=excluded.archive_dir,"
+            " documents=excluded.documents, text_chars=excluded.text_chars,"
+            " imported_at=excluded.imported_at",
+            (
+                imported.application_id,
+                imported.job_ref,
+                imported.title,
+                imported.employer,
+                imported.status_text,
+                imported.status_date,
+                imported.folder,
+                len(imported.documents),
+                imported.text_chars,
+                now_iso(),
+            ),
+        )
+
+
+def imported_application_ids(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT application_id FROM trac_imports")}
+
+
+def import_folder(conn: sqlite3.Connection, application_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT archive_dir FROM trac_imports WHERE application_id = ?", (application_id,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def recent_imports(conn: sqlite3.Connection, limit: int | None = None) -> list[sqlite3.Row]:
+    """Imported applications, newest first (Trac application IDs increase over time)."""
+    sql = "SELECT * FROM trac_imports ORDER BY CAST(application_id AS INTEGER) DESC"
+    if limit is not None:
+        sql += f" LIMIT {int(limit)}"
+    return list(conn.execute(sql))

@@ -15,6 +15,7 @@ SPEC_COMMANDS = [
     "setup",
     "run",
     "review",
+    "import-applications",
     "sync-status",
     "insights",
     "submit",
@@ -211,3 +212,28 @@ def test_search_save_needs_data_folder() -> None:
     result = runner.invoke(app, ["search", "--sector", "Medical & Dental", "--save"])
     assert result.exit_code == 2
     assert "data folder" in result.output
+
+
+def test_import_applications_needs_trac_login(tmp_path, monkeypatch) -> None:
+    from tracpilot import cli, paths
+
+    layout = paths.DataLayout(tmp_path / "data").ensure()
+    monkeypatch.setattr(paths, "require_layout", lambda: layout)
+    monkeypatch.setattr(cli, "_has_trac_credentials", lambda: False)
+    result = runner.invoke(app, ["import-applications"])
+    assert result.exit_code == 1
+    assert "setup --only trac" in result.output
+
+
+def test_status_shows_pending_profile_changes(tmp_path, monkeypatch) -> None:
+    from tracpilot import paths
+    from tracpilot.profile import builder
+
+    layout = paths.DataLayout(tmp_path / "data").ensure()
+    monkeypatch.setattr(paths, "require_layout", lambda: layout)
+    builder.save_pending(
+        layout, [builder.Change("courses", "ALS", "completed", "2023", "2026", "src")]
+    )
+    result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "1 details from newer applications" in result.output

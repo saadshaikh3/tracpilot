@@ -185,3 +185,82 @@ class MyApplicationsSelectors:
 
 
 MY_APPLICATIONS = MyApplicationsSelectors()
+
+
+# --------------------------------------------------------------------------- starting one
+#
+# Discovered 2026-12-21 (capture of a real job advert and the draft it created).
+# The advert page holds a short "Start your application" form; continuing creates a draft
+# application whose page asks how to start it.
+
+
+@dataclass(frozen=True)
+class StartApplicationSelectors:
+    form: str = "#PreAppQuestions"
+    heading: str = "Start your application"
+    # Questions differ by trust; each is a select or a radio group labelled by its question.
+    immigration_radio_name: str = "PreAppQuestions_Immigrationimmigration"
+    immigration_details: str = "#PreAppQuestions\\.Immigrationimmigrationdetails"
+    prescreen_select: str = "select[id^='PreAppQuestions.PreScreeningquestion-']"
+    current_employee_select: str = "select[id^='PreAppQuestions.Internalexternal']"
+    privacy_checkbox: str = "#PreAppQuestions\\.AcceptPrivacyPolicy"
+    continue_button: str = "#PreAppQuestions\\.Continue"
+    # Shown instead of the form once a draft exists for the job.
+    continue_draft_heading: str = "Continue your application"
+
+
+START_APPLICATION = StartApplicationSelectors()
+
+
+@dataclass(frozen=True)
+class GettingStartedSelectors:
+    form: str = "#SelectStartingSource"
+    source_radio_name: str = "SelectStartingSource_SelectSource"
+    source_online_cv: str = "OnlineCV"
+    source_recent_application: str = "AppForm"
+    source_blank: str = "BlankForm"
+    # Options are previous applications, newest first; value = Trac application ID, text ends
+    # "(Date submitted 13-Dec-2026 05:23)".
+    previous_application_select: str = "#SelectStartingSource\\.PreviousAppID"
+    launch_button: str = "#SelectStartingSource\\.Submit"
+
+
+GETTING_STARTED = GettingStartedSelectors()
+
+
+# --------------------------------------------------------------------------- one application
+#
+# The "Application summary" page (/application/<id>). The header markup was discovered on a
+# draft (2026-12-21) and matches the My applications cards.
+
+
+@dataclass(frozen=True)
+class ApplicationPageSelectors:
+    url_template: str = BASE_URL + "/application/{application_id}"
+    header: str = ".application-header"
+    status: str = ".application-header .desktop-status .status"
+    reference: str = ".application-header .reference"
+    reference_value: str = ".ref-id"
+    title: str = ".application-header .app-vac-title"
+    status_date: str = ".application-header .status-date"
+    content: str = "main, #main-content"
+    # NOT YET CONFIRMED on a submitted application (needs a capture). Until then the importer
+    # tries these accessible names for a read-only view of the submitted form, and falls back
+    # to saving the summary page itself.
+    view_link_names: tuple[str, ...] = (
+        "View application",
+        "View your application",
+        "View application form",
+        "View submitted application",
+        "Print application",
+        "Download application",
+        "Download a copy",
+        "Application form",
+    )
+    # Links that look like documents attached to the application.
+    document_href_pattern: str = (
+        r"(\.(pdf|docx?|rtf|odt|txt|jpe?g|png)(\?|$))|download|attachment|document|/file"
+    )
+
+
+APPLICATION_PAGE = ApplicationPageSelectors()

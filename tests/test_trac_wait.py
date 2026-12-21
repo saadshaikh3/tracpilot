@@ -165,6 +165,6 @@ def test_v1_database_upgrades_to_v2(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     with db.open_db(path) as c:
-        assert db.schema_version(c) == 2
+        assert db.schema_version(c) == db.SCHEMA_VERSION
         db.record_session_event(c, SessionEvent.LOGGED_IN)
         assert db.session_summary(c)["last_login_at"] is not None

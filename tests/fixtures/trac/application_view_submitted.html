@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Test fixture: an INVENTED read-only view of a submitted application. All values are fake. -->
+<html lang="en"><head><title>Application | Trac</title><script>var x = 1;</script></head>
+<body><main id="main-content">
+<h2>Personal information</h2>
+<dl><dt>First name</dt><dd>Alex</dd><dt>Last name</dt><dd>Example</dd></dl>
+<h2>Professional registration</h2>
+<label for="reg">GMC number</label><input id="reg" type="text" value="7654321" readonly>
+<label for="pw">Password</label><input id="pw" type="password" value="secret-should-not-appear">
+<input type="hidden" name="_ct" value="token-should-not-appear">
+<h3>Immigration status</h3>
+<input type="radio" id="im1" name="im" checked><label for="im1">I am a British citizen</label>
+<input type="radio" id="im2" name="im"><label for="im2">I have a Graduate visa</label>
+<label for="sp">Do you need sponsorship?</label>
+<select id="sp"><option value="">Please select...</option><option value="N" selected>No</option></select>
+<h2>Employment history</h2>
+<table><tr><th>Employer</th><th>Role</th><th>From</th></tr>
+<tr><td>Town Hospital NHS Trust</td><td>Senior House Officer</td><td>01/2022</td></tr></table>
+<h2>Supporting information</h2>
+<textarea readonly>I have worked in emergency medicine since 2022.</textarea>
+<button>Print</button>
+</main></body></html>

@@ -162,6 +162,20 @@ class Limits(_Model):
         return self
 
 
+class ProfileSources(_Model):
+    """Where the applicant's details come from (§8.7). At least one must be on."""
+
+    past_applications: bool = True  # submitted applications on Trac
+    recent_applications: int = Field(default=3, ge=1, le=10)  # how many build the profile
+    documents: bool = True  # CV and documents in <data>/cv and <data>/context
+
+    @model_validator(mode="after")
+    def _one_source(self) -> ProfileSources:
+        if not (self.past_applications or self.documents):
+            raise ValueError("turn on at least one profile source")
+        return self
+
+
 class Models(_Model):
     drafter: str = DEFAULT_DRAFTER_MODEL
     reviewer: str = DEFAULT_REVIEWER_MODEL
@@ -190,6 +204,7 @@ class Settings(_Model):
     claude_path: str | None = None
     monthly_spend_cap_usd: float | None = Field(default=None, ge=0)
     models: Models = Field(default_factory=Models)
+    profile_sources: ProfileSources = Field(default_factory=ProfileSources)
     auto_submit: bool = False
     limits: Limits = Field(default_factory=Limits)
     filters: list[FilterSet] = Field(default_factory=list)

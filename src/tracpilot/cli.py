@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -92,9 +93,9 @@ filters, notifications and schedule steps are added in later phases.[/]"""
 
 class SetupStep(StrEnum):
     data = "data"
-    cv = "cv"
-    trac = "trac"
     claude = "claude"
+    trac = "trac"
+    profile = "profile"
 
 
 def _step_data(data_dir: Path | None, yes: bool) -> None:
@@ -163,8 +164,7 @@ def _step_trac() -> None:
         raise typer.Exit(1) from None
     console.print("[green]Stored in the keychain.[/] It is never written to any file.")
     console.print(
-        "Trac shows a security check to automated browsers, so the login can't be tested"
-        " automatically. Run [bold]tracpilot login --headed[/] to sign in yourself once."
+        "Run [bold]tracpilot login[/] to check that TracPilot can sign in to Trac with it."
     )
 
 
@@ -292,63 +292,225 @@ def _step_claude() -> None:
     console.print("[green]Saved.[/]")
 
 
-def _step_cv(cv_path: Path | None) -> None:
+class TracUnavailable(RuntimeError):
+    """Couldn't get a signed-in Trac session (block page, wrong password, site change...)."""
+
+
+@contextmanager
+def _signed_in_trac(
+    settings: Settings, layout: paths.DataLayout | None, note: str, headed: bool | None = None
+):
+    """A browser signed in to Trac with the keychain credentials; yields a Navigator."""
+    from tracpilot.trac import session
+
+    headed = settings.trac_browser.visible if headed is None else headed
+    record = _event_recorder(layout, note)
+    with session.open_context(headed=headed) as context:
+        page = session.first_page(context)
+        nav = session.Navigator.for_run(
+            page, settings, headed=headed, notify=console.print, on_event=record
+        )
+        try:
+            session.ensure_logged_in(nav)
+        except (
+            session.BlockDetected,
+            session.LoginFailed,
+            session.CredentialsMissing,
+            session.SiteChanged,
+        ) as exc:
+            raise TracUnavailable(str(exc)) from exc
+        yield nav
+
+
+def _import_from_trac(
+    settings: Settings,
+    layout: paths.DataLayout,
+    *,
+    reimport: bool = False,
+    headed: bool | None = None,
+) -> list:
+    """Download submitted applications; returns what was imported (raises TracUnavailable)."""
+    from tracpilot.trac import past_applications
+    from tracpilot.trac.session import BlockDetected, SiteChanged
+
+    console.print(
+        "Opening Trac to download your submitted applications (read-only; nothing on Trac "
+        "is changed). This takes a little while: TracPilot waits a few seconds between pages."
+    )
+    with (
+        _signed_in_trac(settings, layout, "import past applications", headed) as nav,
+        db.open_db(layout.db_path) as conn,
+    ):
+        try:
+            imported = past_applications.import_submitted_applications(
+                nav,
+                layout,
+                conn,
+                reimport=reimport,
+                progress=lambda msg: console.print(f"  {msg}"),
+            )
+        except (BlockDetected, SiteChanged) as exc:
+            raise TracUnavailable(str(exc)) from exc
+    docs = sum(len(i.documents) for i in imported)
+    console.print(f"[green]Downloaded {len(imported)} applications[/] ({docs} documents).")
+    if imported and not any(i.view_page_found for i in imported):
+        console.print(
+            "[yellow]Note:[/] no separate 'view application' page was found, so the summary "
+            "pages were saved instead. If the profile comes out thin, please tell the "
+            "developer so the selectors can be confirmed."
+        )
+    return imported
+
+
+def _has_trac_credentials() -> bool:
+    try:
+        return secrets.has_secret(secrets.SecretKey.TRAC_EMAIL) and secrets.has_secret(
+            secrets.SecretKey.TRAC_PASSWORD
+        )
+    except secrets.KeychainError:
+        return False
+
+
+SOURCES_INTRO = """\
+Your details (employment, qualifications, registration, referees...) can come from:
+
+  1. Applications you have already submitted on Trac. TracPilot downloads them and their
+     documents (read-only) and uses the most recent ones. Best if you've applied before:
+     no CV needed, and new certifications in later applications are picked up automatically.
+  2. A CV, or a folder with your CV and documents (certificates, course records, notes).
+  3. Both.
+"""
+
+
+def _review_pending(asker, profile, layout) -> None:
+    from tracpilot.profile import builder
+
+    pending = builder.load_pending(layout)
+    if not pending:
+        return
+    asker.say(
+        f"\n[bold]{len(pending)} details in your newer applications differ from your "
+        "profile.[/] Choose which to use."
+    )
+    remaining = []
+    for change in pending:
+        asker.say(change.describe())
+        answer = asker.choice("Use the new value?", ["yes", "no", "later"], "yes")
+        if answer == "yes":
+            builder.apply_change(profile, change)
+        elif answer == "later":
+            remaining.append(change)
+    builder.save_pending(layout, remaining)
+
+
+def _step_profile(documents: Path | None) -> None:
+    from tracpilot.config import ProfileSources
     from tracpilot.drafting.backends.base import BackendError, make_backend
-    from tracpilot.profile import cv_import, review
+    from tracpilot.profile import builder, review, sources
     from tracpilot.profile.models import load_profile, save_profile
 
-    console.rule("Your CV and profile")
+    console.rule("Your profile")
     layout, settings = _settings_for_edit()
     asker = review.RichAsker(console)
     existing = load_profile(layout.profile_json)
+    chosen = settings.profile_sources
 
-    if (
-        existing is not None
-        and cv_path is None
-        and not Confirm.ask(
-            "You already have a profile. Import a new CV? (No keeps your profile and lets you "
-            "review it.)",
-            default=False,
-        )
+    if existing is not None and not Confirm.ask(
+        "You already have a profile. Read your sources again for anything new? (No just lets "
+        "you review it.)",
+        default=True,
     ):
         profile = existing
+        _review_pending(asker, profile, layout)
         flagged: set[str] = set()
     else:
-        while True:
-            if cv_path is None:
-                answer = Prompt.ask("Path to your CV (PDF, DOCX or TXT)").strip().strip('"')
-                cv_path = Path(answer).expanduser()
-            try:
-                text = cv_import.extract_text(cv_path)
-                break
-            except cv_import.CVReadError as exc:
-                err.print(f"[red]{exc}[/]")
-                cv_path = None
-        stored = cv_import.store_cv(layout.cv, cv_path)
-        console.print(f"Copied your CV to {stored}")
-        with db.open_db(layout.db_path) as conn:
-            backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
-            with console.status("Reading your CV with Claude (this can take a minute)..."):
+        console.print(SOURCES_INTRO)
+        default = (
+            "3"
+            if chosen.past_applications and chosen.documents
+            else ("1" if chosen.past_applications else "2")
+        )
+        if documents is not None:
+            default = "3" if chosen.past_applications else "2"
+        choice = Prompt.ask("Which?", choices=["1", "2", "3"], default=default)
+        chosen = ProfileSources(
+            past_applications=choice in ("1", "3"),
+            documents=choice in ("2", "3"),
+            recent_applications=chosen.recent_applications,
+        )
+        settings.profile_sources = chosen
+        save_settings(settings, layout.settings_file)
+
+        if chosen.documents:
+            have = any(layout.cv.glob("*")) or any(layout.context.glob("*"))
+            while True:
+                if documents is None:
+                    hint = " (Enter to keep the ones you added before)" if have else ""
+                    answer = (
+                        Prompt.ask(f"Path to your CV file or documents folder{hint}", default="")
+                        .strip()
+                        .strip('"')
+                    )
+                    if not answer:
+                        break
+                    documents = Path(answer).expanduser()
+                if documents.exists():
+                    copied = sources.add_documents(layout, documents)
+                    console.print(f"Copied {len(copied)} files into {layout.root}.")
+                    break
+                err.print(f"[red]{documents} doesn't exist.[/]")
+                documents = None
+
+        if chosen.past_applications:
+            if not _has_trac_credentials():
+                err.print(
+                    "[yellow]Your Trac login isn't saved yet, so past applications can't "
+                    "be downloaded. Run `tracpilot setup --only trac` first.[/]"
+                )
+            else:
                 try:
-                    profile = cv_import.profile_from_cv(
-                        backend, text, on_usage=lambda g: db.record_usage(conn, g, "cv_import")
+                    _import_from_trac(settings, layout)
+                except TracUnavailable as exc:
+                    err.print(f"[red]Couldn't download your applications:[/] {exc}")
+
+        with db.open_db(layout.db_path) as conn:
+            found = sources.gather(layout, conn, settings)
+            if not found:
+                err.print(
+                    "[red]No sources to build your profile from yet.[/] Add a CV or "
+                    "documents, or save your Trac login and try again."
+                )
+                raise typer.Exit(1)
+            console.print("Building your profile from:")
+            for src in found:
+                console.print(f"  - {src.label}")
+            backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
+            with console.status(
+                "Reading your sources with Claude (this can take a few minutes)..."
+            ):
+                try:
+                    incoming = builder.extract_profile(
+                        backend, found, on_usage=lambda g: db.record_usage(conn, g, "profile")
                     )
                 except BackendError as exc:
                     err.print(f"[red]{exc}[/]")
                     err.print("Check Claude access with `tracpilot setup --only claude`.")
                     raise typer.Exit(1) from None
-        if existing is not None:
-            # A new CV shouldn't lose answers only the applicant can give.
-            profile.equal_opportunities = existing.equal_opportunities
-            if not profile.referees:
-                profile.referees = existing.referees
-            if not profile.gaps:
-                profile.gaps = existing.gaps
-        flagged = {u.path for u in cv_import.unverified_facts(profile, text)}
+        sources.write_summary(layout, found)
+        flagged = builder.flagged_paths(incoming, found)
+
+        if existing is None:
+            profile = incoming
+        else:
+            profile, applied, pending = builder.merge(existing, incoming, "your sources")
+            for line in applied:
+                console.print(f"  [green]+[/] {line}")
+            builder.add_pending(layout, pending)
+            _review_pending(asker, profile, layout)
         if flagged:
             console.print(
-                f"[yellow]{len(flagged)} details couldn't be found word for word in your CV. "
-                "They're marked [!] below; please check them.[/]"
+                f"[yellow]{len(flagged)} details couldn't be found word for word in your "
+                "sources. They're marked [!] below; please check them.[/]"
             )
 
     console.print(
@@ -363,7 +525,7 @@ def _step_cv(cv_path: Path | None) -> None:
     if remaining:
         console.print(
             f"{remaining} details are still missing. Drafts that need them will ask you in the "
-            "review screen, or rerun `tracpilot setup --only cv`."
+            "review screen, or rerun `tracpilot setup --only profile`."
         )
 
 
@@ -373,10 +535,10 @@ def setup(
         None, "--data-dir", help="Use this data folder without asking.", file_okay=False
     ),
     only: list[SetupStep] | None = typer.Option(
-        None, "--only", help="Run only these steps (repeatable): data, claude, cv, trac."
+        None, "--only", help="Run only these steps (repeatable): data, claude, trac, profile."
     ),
-    cv: Path | None = typer.Option(
-        None, "--cv", help="Import this CV without asking.", dir_okay=False
+    documents: Path | None = typer.Option(
+        None, "--documents", "--cv", help="Use this CV file or documents folder without asking."
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask for confirmation."),
 ) -> None:
@@ -390,10 +552,10 @@ def setup(
         raise typer.Exit(1)
     if SetupStep.claude in steps:
         _step_claude()
-    if SetupStep.cv in steps:
-        _step_cv(cv)
     if SetupStep.trac in steps:
         _step_trac()
+    if SetupStep.profile in steps:
+        _step_profile(documents)
     console.print("Next: run [bold]tracpilot doctor[/] to check everything.")
 
 
@@ -420,6 +582,69 @@ def review() -> None:
 def dashboard() -> None:
     """Alias for `review`."""
     _not_built("dashboard", 6, "local web app")
+
+
+@app.command("import-applications")
+def import_applications(
+    reimport: bool = typer.Option(False, "--all", help="Download every application again."),
+    no_profile: bool = typer.Option(
+        False, "--no-profile", help="Only download; don't update the profile."
+    ),
+    headed: bool | None = typer.Option(
+        None, "--headed/--headless", help="Show the browser window (default: your setting)."
+    ),
+) -> None:
+    """Download your submitted Trac applications and update your profile from new ones."""
+    from tracpilot.drafting.backends.base import BackendError, make_backend
+    from tracpilot.profile import builder, sources
+    from tracpilot.profile.models import load_profile
+
+    layout = _layout_or_exit()
+    settings, _ = _trac_context()
+    if not _has_trac_credentials():
+        err.print("Save your Trac login first: `tracpilot setup --only trac`.")
+        raise typer.Exit(1)
+    try:
+        imported = _import_from_trac(settings, layout, reimport=reimport, headed=headed)
+    except TracUnavailable as exc:
+        err.print(f"[red]Couldn't download your applications:[/] {exc}")
+        raise typer.Exit(1) from None
+    if no_profile or not imported:
+        return
+    current = load_profile(layout.profile_json)
+    if current is None:
+        console.print("Next: build your profile with [bold]tracpilot setup --only profile[/].")
+        return
+    with db.open_db(layout.db_path) as conn:
+        recent = sources.application_sources(
+            layout, conn, settings.profile_sources.recent_applications
+        )
+        new_ids = {i.application_id for i in imported}
+        new_sources = [s for s in recent if s.ref in new_ids]
+        if not new_sources:
+            return
+        backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
+        with console.status("Checking the new applications for updated details..."):
+            try:
+                result = builder.refresh_from_sources(
+                    backend,
+                    layout,
+                    current,
+                    new_sources,
+                    on_usage=lambda g: db.record_usage(conn, g, "profile_refresh"),
+                )
+            except BackendError as exc:
+                err.print(f"[red]{exc}[/]")
+                raise typer.Exit(1) from None
+    for line in result.applied:
+        console.print(f"  [green]+[/] {line}")
+    if not result.applied:
+        console.print("No new details found.")
+    if result.pending:
+        console.print(
+            f"[yellow]{len(result.pending)} details differ from your profile.[/] Review them "
+            "with [bold]tracpilot setup --only profile[/]."
+        )
 
 
 @app.command("sync-status")
@@ -691,6 +916,7 @@ def status() -> None:
         last = db.last_run(conn)
         counts = db.queue_counts(conn)
         summary = db.session_summary(conn)
+        imports = len(db.recent_imports(conn))
 
     console.print(f"[bold]Data folder:[/] {layout.root}")
     if last is None:
@@ -712,6 +938,16 @@ def status() -> None:
     table.add_row(*(str(v) for v in counts.values()))
     console.print(table)
     console.print(_session_line(summary))
+    from tracpilot.profile import builder
+
+    pending = builder.load_pending(layout)
+    if pending:
+        console.print(
+            f"[bold yellow]Profile:[/] {len(pending)} details from newer applications are "
+            "waiting for you to accept or reject (`tracpilot setup --only profile`)."
+        )
+    if imports:
+        console.print(f"[bold]Past applications downloaded:[/] {imports}")
     console.print("[bold]Next scheduled run:[/] not scheduled (scheduling arrives in Phase 9)")
 
 
