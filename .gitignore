@@ -33,6 +33,8 @@ logs/
 screenshots/
 site-changes/
 browser-profile/
+# Machine folders for local development (TRACPILOT_HOME); hold session cookies
+/.dev-home/
 
 # Raw (unscrubbed) Trac pages captured during discovery.
 # Only scrubbed fixtures may be committed, directly under tests/fixtures/.

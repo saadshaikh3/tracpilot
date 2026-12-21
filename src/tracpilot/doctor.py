@@ -307,7 +307,11 @@ def check_disk_space(ctx: Context) -> Check:
 
 
 def check_trac_login(ctx: Context) -> Check:
-    return Check("Trac login", Level.SKIP, "login test arrives in Phase 2")
+    return Check(
+        "Trac login",
+        Level.SKIP,
+        "automatic login test needs the login selectors (Phase 2 capture session)",
+    )
 
 
 def check_schedule(ctx: Context) -> Check:

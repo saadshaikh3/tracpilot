@@ -22,7 +22,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-from tracpilot import __version__, db, doctor, paths
+from tracpilot import __version__, db, doctor, paths, secrets
 from tracpilot.config import Settings, SettingsError, load_settings, save_settings
 
 EXIT_NOT_BUILT = 3
@@ -86,20 +86,17 @@ this computer.
 and includes a declaration that its content is true, so you are responsible for checking
 each one before you approve it.
 
-[dim]This version sets up the data folder only. The CV, Trac account, Claude access,
+[dim]This version covers the data folder and Trac account steps. The CV, Claude access,
 filters, notifications and schedule steps are added in later phases.[/]"""
 
 
-@app.command()
-def setup(
-    data_dir: Path | None = typer.Option(
-        None, "--data-dir", help="Use this data folder without asking.", file_okay=False
-    ),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask for confirmation."),
-) -> None:
-    """Interactive setup wizard. Safe to rerun; it edits existing settings."""
-    console.print(Panel(WELCOME, title="TracPilot setup", expand=False))
+class SetupStep(StrEnum):
+    data = "data"
+    trac = "trac"
 
+
+def _step_data(data_dir: Path | None, yes: bool) -> None:
+    console.rule("Data folder")
     current = paths.read_data_dir()
     if data_dir is None:
         default = current or paths.default_data_dir()
@@ -134,6 +131,61 @@ def setup(
 
     verb = "Reusing existing TracPilot data in" if reusing else "Data folder ready:"
     console.print(f"[green]{verb}[/] {layout.root}")
+
+
+def _step_trac() -> None:
+    console.rule("Trac account")
+    keys = (secrets.SecretKey.TRAC_EMAIL, secrets.SecretKey.TRAC_PASSWORD)
+    try:
+        stored = all(secrets.has_secret(k) for k in keys)
+        if stored:
+            if not Confirm.ask(
+                "Your Trac login is already in the keychain. Replace it?", default=False
+            ):
+                return
+        elif not Confirm.ask(
+            "Store your Trac email and password in this computer's keychain now?", default=True
+        ):
+            console.print("Skipped. Rerun `tracpilot setup --only trac` later.")
+            return
+        email = ""
+        while "@" not in email:
+            email = Prompt.ask("Trac email address").strip()
+        password = ""
+        while not password:
+            password = Prompt.ask("Trac password (hidden as you type)", password=True)
+        secrets.set_secret(secrets.SecretKey.TRAC_EMAIL, email)
+        secrets.set_secret(secrets.SecretKey.TRAC_PASSWORD, password)
+    except secrets.KeychainError as exc:
+        err.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from None
+    console.print("[green]Stored in the keychain.[/] It is never written to any file.")
+    console.print(
+        "Trac shows a security check to automated browsers, so the login can't be tested"
+        " automatically. Run [bold]tracpilot login --headed[/] to sign in yourself once."
+    )
+
+
+@app.command()
+def setup(
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="Use this data folder without asking.", file_okay=False
+    ),
+    only: list[SetupStep] | None = typer.Option(
+        None, "--only", help="Run only these steps (repeatable): data, trac."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask for confirmation."),
+) -> None:
+    """Interactive setup wizard. Safe to rerun; it edits existing settings."""
+    steps = list(only) if only else list(SetupStep)
+    console.print(Panel(WELCOME, title="TracPilot setup", expand=False))
+    if SetupStep.data in steps:
+        _step_data(data_dir, yes)
+    elif paths.read_data_dir() is None:
+        err.print("[red]Set up the data folder first: `tracpilot setup --only data`.[/]")
+        raise typer.Exit(1)
+    if SetupStep.trac in steps:
+        _step_trac()
     console.print("Next: run [bold]tracpilot doctor[/] to check everything.")
 
 
@@ -187,7 +239,69 @@ def login(
     headed: bool = typer.Option(True, "--headed/--headless", help="Show the browser window."),
 ) -> None:
     """Open a browser so you can log in to Trac or clear an MFA/CAPTCHA step yourself."""
-    _not_built("login", 2, "Trac session")
+    if not headed:
+        err.print("Logging in needs a visible browser: run `tracpilot login --headed`.")
+        raise typer.Exit(2)
+    from tracpilot.trac import selectors as sel
+    from tracpilot.trac import session
+
+    console.print(
+        Panel(
+            "A browser window will open at Trac.\n\n"
+            "1. Complete any security check yourself.\n"
+            "2. Log in to your Trac account.\n"
+            "3. Close the browser window when you're done.\n\n"
+            "Your session is saved so later runs can reuse it.",
+            title="Trac login",
+            expand=False,
+        )
+    )
+    data_dir = paths.read_data_dir()
+    layout = paths.DataLayout(data_dir) if data_dir else None
+
+    def record(kind: db.SessionEvent) -> None:
+        if layout and layout.db_path.parent.is_dir():
+            with db.open_db(layout.db_path) as conn:
+                db.record_session_event(conn, kind, "tracpilot login --headed")
+
+    with session.open_context(headed=True) as context:
+        page = session.first_page(context)
+        page.goto(sel.BASE_URL, wait_until="domcontentloaded")
+        if session.classify(page) is not None:
+            record(db.SessionEvent.SECURITY_CHECK_SHOWN)
+            console.print("Trac is showing a security check. Complete it in the browser window.")
+            if session.wait_for_applicant(page, timeout_seconds=30 * 60, poll_seconds=2):
+                record(db.SessionEvent.SECURITY_CHECK_CLEARED)
+                console.print(
+                    "[green]Security check completed.[/] Now log in, then close the window."
+                )
+        session.wait_until_closed(context)
+    console.print("[green]Browser closed; session saved.[/]")
+
+
+@app.command("dev-capture", hidden=True)
+def dev_capture(
+    out: Path | None = typer.Option(None, "--out", help="Folder for the captured pages."),
+    start_url: str = typer.Option("https://apps.trac.jobs", "--start-url"),
+) -> None:
+    """Developer tool: record every page you visit in a visible browser (selector discovery)."""
+    from tracpilot.trac import capture
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = (out or Path("tests/fixtures/raw") / f"capture-{stamp}").resolve()
+    console.print(
+        Panel(
+            "A browser window will open. You drive it; TracPilot only records each page.\n\n"
+            "Complete any security check and log in yourself. Then search, open adverts,\n"
+            "click Apply and step through the form, but [bold]never press the final submit[/].\n"
+            "Close the window to finish.\n\n"
+            f"Pages are saved to {folder} (git-ignored; contains personal data).",
+            title="Capture session",
+            expand=False,
+        )
+    )
+    count = capture.run_capture(folder, start_url)
+    console.print(f"[green]Captured {count} pages[/] in {folder}")
 
 
 class ScheduleAction(StrEnum):
@@ -228,6 +342,7 @@ def status() -> None:
     with db.open_db(layout.db_path) as conn:
         last = db.last_run(conn)
         counts = db.queue_counts(conn)
+        summary = db.session_summary(conn)
 
     console.print(f"[bold]Data folder:[/] {layout.root}")
     if last is None:
@@ -248,7 +363,23 @@ def status() -> None:
         table.add_column(name.replace("_", " "), justify="right")
     table.add_row(*(str(v) for v in counts.values()))
     console.print(table)
+    console.print(_session_line(summary))
     console.print("[bold]Next scheduled run:[/] not scheduled (scheduling arrives in Phase 9)")
+
+
+def _session_line(summary: dict) -> str:
+    if summary["last_check_cleared_at"] is None:
+        return (
+            "[bold]Trac session:[/] no security check completed yet"
+            " (run `tracpilot login --headed`)"
+        )
+    days = summary["days_since_check_cleared"]
+    age = "today" if days < 1 else f"{days:.0f} day{'s' if days >= 1.5 else ''} ago"
+    line = f"[bold]Trac session:[/] security check last completed {age}"
+    gap = summary["typical_check_gap_days"]
+    if gap is not None:
+        line += f"; checks typically reappear every {gap:.1f} days ({summary['checks_shown']} seen)"
+    return line
 
 
 # --------------------------------------------------------------------------- outcome

@@ -6,6 +6,7 @@ index must be rebuildable from them (``tracpilot doctor --rebuild-index``, Phase
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class AppStatus(StrEnum):
@@ -78,6 +79,17 @@ class RunStatus(StrEnum):
     PARTIAL = "partial"
     FAILED = "failed"
     BLOCKED = "blocked"
+
+
+class SessionEvent(StrEnum):
+    """What happened to the Trac browser session, for measuring how long sessions last."""
+
+    SECURITY_CHECK_SHOWN = "security_check_shown"
+    SECURITY_CHECK_CLEARED = "security_check_cleared"
+    SECURITY_CHECK_TIMEOUT = "security_check_timeout"
+    LOGGED_IN = "logged_in"
+    LOGIN_EXPIRED = "login_expired"
+    LOGIN_FAILED = "login_failed"
 
 
 class StatusSource(StrEnum):
@@ -209,6 +221,15 @@ CREATE TABLE IF NOT EXISTS usage (
     cache_write_tokens  INTEGER NOT NULL DEFAULT 0,
     est_cost_usd        REAL
 );
+
+-- Schema v2: Trac session history (security checks, logins).
+CREATE TABLE IF NOT EXISTS session_events (
+    id     INTEGER PRIMARY KEY,
+    at     TEXT NOT NULL,
+    kind   TEXT NOT NULL CHECK (kind IN ({_check(SessionEvent)})),
+    note   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_session_events_kind ON session_events(kind, at);
 
 CREATE TABLE IF NOT EXISTS meta (
     key    TEXT PRIMARY KEY,
@@ -444,3 +465,54 @@ def finish_run(
 
 def last_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+
+
+# --------------------------------------------------------------------------- Trac session
+
+
+def record_session_event(
+    conn: sqlite3.Connection, kind: SessionEvent, note: str | None = None, at: str | None = None
+) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO session_events (at, kind, note) VALUES (?, ?, ?)",
+            (at or now_iso(), kind.value, note),
+        )
+
+
+def _last_event(conn: sqlite3.Connection, kind: SessionEvent) -> datetime | None:
+    row = conn.execute(
+        "SELECT at FROM session_events WHERE kind = ? ORDER BY at DESC, id DESC LIMIT 1",
+        (kind.value,),
+    ).fetchone()
+    return datetime.fromisoformat(row[0]) if row else None
+
+
+def session_summary(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any]:
+    """How long Trac sessions are lasting, from the recorded history.
+
+    ``typical_check_gap_days`` is the median time between security checks being shown
+    (needs at least two), which says how often the applicant has to step in.
+    """
+    now = now or datetime.now(UTC)
+    shown = [
+        datetime.fromisoformat(r[0])
+        for r in conn.execute(
+            "SELECT at FROM session_events WHERE kind = ? ORDER BY at",
+            (SessionEvent.SECURITY_CHECK_SHOWN.value,),
+        )
+    ]
+    gaps = sorted((b - a).total_seconds() / 86400 for a, b in itertools.pairwise(shown))
+    median = None
+    if gaps:
+        mid = len(gaps) // 2
+        median = gaps[mid] if len(gaps) % 2 else (gaps[mid - 1] + gaps[mid]) / 2
+    cleared = _last_event(conn, SessionEvent.SECURITY_CHECK_CLEARED)
+    login = _last_event(conn, SessionEvent.LOGGED_IN)
+    return {
+        "last_check_cleared_at": cleared,
+        "days_since_check_cleared": (now - cleared).total_seconds() / 86400 if cleared else None,
+        "last_login_at": login,
+        "checks_shown": len(shown),
+        "typical_check_gap_days": median,
+    }

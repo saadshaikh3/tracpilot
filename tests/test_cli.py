@@ -30,7 +30,7 @@ SPEC_COMMANDS = [
 
 
 def _setup(data_dir: Path) -> paths.DataLayout:
-    result = runner.invoke(app, ["setup", "--data-dir", str(data_dir), "--yes"])
+    result = runner.invoke(app, ["setup", "--only", "data", "--data-dir", str(data_dir), "--yes"])
     assert result.exit_code == 0, result.output
     return paths.DataLayout(data_dir.resolve())
 
@@ -57,7 +57,6 @@ def test_version() -> None:
         ["sync-status"],
         ["insights"],
         ["submit", "--id", "3"],
-        ["login", "--headed"],
         ["schedule", "show"],
         ["uninstall", "--keep-data"],
         ["self-update"],
@@ -75,13 +74,13 @@ def test_setup_creates_and_reuses_data_folder(data_dir: Path) -> None:
     assert layout.settings_file.exists()
     assert layout.db_path.exists()
     assert paths.read_data_dir() == data_dir.resolve()
-    again = runner.invoke(app, ["setup", "--data-dir", str(data_dir)])
+    again = runner.invoke(app, ["setup", "--only", "data", "--data-dir", str(data_dir)])
     assert again.exit_code == 0
     assert "Reusing existing TracPilot data" in again.output
 
 
 def test_setup_interactive_prompt(data_dir: Path) -> None:
-    result = runner.invoke(app, ["setup"], input=f"{data_dir}\n")
+    result = runner.invoke(app, ["setup", "--only", "data"], input=f"{data_dir}\n")
     assert result.exit_code == 0, result.output
     assert paths.read_data_dir() == data_dir.resolve()
 
@@ -89,7 +88,9 @@ def test_setup_interactive_prompt(data_dir: Path) -> None:
 def test_setup_asks_before_using_non_empty_folder(data_dir: Path) -> None:
     data_dir.mkdir()
     (data_dir / "holiday.jpg").write_text("x", encoding="utf-8")
-    result = runner.invoke(app, ["setup", "--data-dir", str(data_dir)], input="n\n")
+    result = runner.invoke(
+        app, ["setup", "--only", "data", "--data-dir", str(data_dir)], input="n\n"
+    )
     assert result.exit_code == 1
     assert paths.read_data_dir() is None
 
@@ -158,3 +159,42 @@ def test_doctor_reports_and_exits_nonzero_on_failure(monkeypatch) -> None:
 
 def test_doctor_rebuild_index_not_built() -> None:
     assert runner.invoke(app, ["doctor", "--rebuild-index"]).exit_code == EXIT_NOT_BUILT
+
+
+def test_setup_trac_step_stores_credentials_in_keychain(data_dir: Path, memory_keyring) -> None:
+    _setup(data_dir)
+    result = runner.invoke(
+        app, ["setup", "--only", "trac"], input="y\nnurse@example.org\nhunter2\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert memory_keyring.store[("tracpilot", "trac_email")] == "nurse@example.org"
+    assert memory_keyring.store[("tracpilot", "trac_password")] == "hunter2"
+    assert "hunter2" not in result.output
+    for f in data_dir.rglob("*"):
+        if f.is_file() and f.suffix in {".yaml", ".json", ".txt"}:
+            assert "hunter2" not in f.read_text(encoding="utf-8", errors="ignore")
+    # Rerun: declining to replace keeps what's stored.
+    again = runner.invoke(app, ["setup", "--only", "trac"], input="n\n")
+    assert again.exit_code == 0
+    assert memory_keyring.store[("tracpilot", "trac_password")] == "hunter2"
+
+
+def test_setup_trac_step_needs_data_folder() -> None:
+    result = runner.invoke(app, ["setup", "--only", "trac"])
+    assert result.exit_code == 1
+
+
+def test_login_requires_visible_browser() -> None:
+    result = runner.invoke(app, ["login", "--headless"])
+    assert result.exit_code == 2
+
+
+def test_status_shows_trac_session_age(data_dir: Path) -> None:
+    layout = _setup(data_dir)
+    result = runner.invoke(app, ["status"])
+    assert "no security check completed yet" in result.output
+    with db.open_db(layout.db_path) as conn:
+        db.record_session_event(conn, db.SessionEvent.SECURITY_CHECK_CLEARED)
+    result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "security check last completed today" in result.output

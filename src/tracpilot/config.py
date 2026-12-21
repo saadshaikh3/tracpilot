@@ -161,9 +161,18 @@ class Insights(_Model):
     critique_threshold: float = Field(default=3.5, ge=0, le=5)
 
 
+class TracBrowser(_Model):
+    """How runs drive Trac. A visible window lets the applicant complete a security check
+    when one appears; the persistent profile then carries it over to later runs."""
+
+    visible: bool = True
+    security_check_wait_minutes: int = Field(default=30, ge=0, le=240)
+
+
 class Settings(_Model):
     version: int = SETTINGS_VERSION
     trac_base_url: str = "https://apps.trac.jobs"
+    trac_browser: TracBrowser = Field(default_factory=TracBrowser)
     backend: Backend = "claude_code"
     fallback_backend: Backend | None = None
     claude_path: str | None = None

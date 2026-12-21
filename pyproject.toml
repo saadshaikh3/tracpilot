@@ -34,6 +34,8 @@ packages = ["src/tracpilot"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+# CliRunner has no real terminal, so hidden password prompts fall back to plain input.
+filterwarnings = ["ignore::getpass.GetPassWarning"]
 
 [tool.ruff]
 line-length = 100
