@@ -1,0 +1,39 @@
+# Python / tooling
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets and local overrides (never commit)
+.env
+.env.*
+*.key
+.claude/settings.local.json
+
+# Applicant data: never commit anything from a data folder
+/TracPilot/
+/tracpilot-data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+profile.json
+answers.json
+playbook.md
+*.zip
+
+# Run artefacts
+logs/
+screenshots/
+site-changes/
+browser-profile/
+
+# Raw (unscrubbed) Trac pages captured during discovery.
+# Only scrubbed fixtures may be committed, directly under tests/fixtures/.
+tests/fixtures/raw/

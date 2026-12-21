@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from tracpilot import db, doctor, paths
+from tracpilot.cli import EXIT_NOT_BUILT, app
+
+runner = CliRunner()
+
+SPEC_COMMANDS = [
+    "setup",
+    "run",
+    "review",
+    "sync-status",
+    "insights",
+    "submit",
+    "status",
+    "outcome",
+    "login",
+    "schedule",
+    "doctor",
+    "export",
+    "uninstall",
+    "self-update",
+]
+
+
+def _setup(data_dir: Path) -> paths.DataLayout:
+    result = runner.invoke(app, ["setup", "--data-dir", str(data_dir), "--yes"])
+    assert result.exit_code == 0, result.output
+    return paths.DataLayout(data_dir.resolve())
+
+
+def test_help_lists_every_spec_command() -> None:
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0
+    for name in SPEC_COMMANDS:
+        assert name in result.output, name
+
+
+def test_version() -> None:
+    result = runner.invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output.startswith("tracpilot ")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["run", "--dry-run"],
+        ["review"],
+        ["dashboard"],
+        ["sync-status"],
+        ["insights"],
+        ["submit", "--id", "3"],
+        ["login", "--headed"],
+        ["schedule", "show"],
+        ["uninstall", "--keep-data"],
+        ["self-update"],
+    ],
+)
+def test_unbuilt_commands_fail_loudly(args: list[str]) -> None:
+    result = runner.invoke(app, args)
+    assert result.exit_code == EXIT_NOT_BUILT
+    assert "isn't built yet" in result.output
+
+
+def test_setup_creates_and_reuses_data_folder(data_dir: Path) -> None:
+    layout = _setup(data_dir)
+    assert layout.missing_directories() == []
+    assert layout.settings_file.exists()
+    assert layout.db_path.exists()
+    assert paths.read_data_dir() == data_dir.resolve()
+    again = runner.invoke(app, ["setup", "--data-dir", str(data_dir)])
+    assert again.exit_code == 0
+    assert "Reusing existing TracPilot data" in again.output
+
+
+def test_setup_interactive_prompt(data_dir: Path) -> None:
+    result = runner.invoke(app, ["setup"], input=f"{data_dir}\n")
+    assert result.exit_code == 0, result.output
+    assert paths.read_data_dir() == data_dir.resolve()
+
+
+def test_setup_asks_before_using_non_empty_folder(data_dir: Path) -> None:
+    data_dir.mkdir()
+    (data_dir / "holiday.jpg").write_text("x", encoding="utf-8")
+    result = runner.invoke(app, ["setup", "--data-dir", str(data_dir)], input="n\n")
+    assert result.exit_code == 1
+    assert paths.read_data_dir() is None
+
+
+def test_status_requires_setup() -> None:
+    result = runner.invoke(app, ["status"])
+    assert result.exit_code == 1
+    assert "tracpilot setup" in result.output
+
+
+def test_status_shows_counts(data_dir: Path) -> None:
+    layout = _setup(data_dir)
+    with db.open_db(layout.db_path) as conn:
+        db.upsert_job(conn, "R1", title="Staff Nurse")
+        run_id = db.start_run(conn)
+        db.finish_run(conn, run_id, db.RunStatus.BLOCKED, "CAPTCHA shown; run tracpilot login")
+    result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "blocked" in result.output
+    assert "CAPTCHA" in result.output
+    assert "Queue" in result.output
+
+
+def test_outcome(data_dir: Path) -> None:
+    layout = _setup(data_dir)
+    with db.open_db(layout.db_path) as conn:
+        job_id, _ = db.upsert_job(conn, "R1", title="Staff Nurse")
+        app_id = db.create_application(conn, job_id, db.AppStatus.SUBMITTED)
+    result = runner.invoke(app, ["outcome", str(app_id), "interview"])
+    assert result.exit_code == 0, result.output
+    assert "Recorded" in result.output
+    with db.open_db(layout.db_path) as conn:
+        row = db.get_application(conn, app_id)
+    assert (row["status"], row["status_source"]) == ("interview", "manual")
+
+    assert runner.invoke(app, ["outcome", "999", "offer"]).exit_code == 1
+    assert runner.invoke(app, ["outcome", str(app_id), "maybe"]).exit_code == 2
+
+
+def test_export(data_dir: Path) -> None:
+    layout = _setup(data_dir)
+    (layout.profile / "profile.json").write_text("{}", encoding="utf-8")
+    (layout.exports / "old.zip").write_text("x", encoding="utf-8")
+    result = runner.invoke(app, ["export"])
+    assert result.exit_code == 0, result.output
+    [zip_path] = [p for p in layout.exports.glob("tracpilot-backup-*.zip")]
+    with zipfile.ZipFile(zip_path) as zf:
+        names = set(zf.namelist())
+    assert {"profile/profile.json", "tracpilot.db", "config.yaml"} <= names
+    assert not any(n.startswith("exports/") for n in names)
+
+
+def test_doctor_reports_and_exits_nonzero_on_failure(monkeypatch) -> None:
+    def fake_checks():
+        return [
+            doctor.Check("Python", doctor.Level.OK, "3.12"),
+            doctor.Check("Data folder", doctor.Level.FAIL, "not set up", "Run `tracpilot setup`."),
+        ]
+
+    monkeypatch.setattr(doctor, "run_checks", fake_checks)
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "Data folder" in result.output
+    assert "How to fix" in result.output
+
+
+def test_doctor_rebuild_index_not_built() -> None:
+    assert runner.invoke(app, ["doctor", "--rebuild-index"]).exit_code == EXIT_NOT_BUILT
