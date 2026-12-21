@@ -71,6 +71,20 @@ def visible_text(html: str) -> str:
     return _SPACE.sub(" ", html_lib.unescape(_TAG.sub(" ", html))).strip()
 
 
+def _without_allowed_forms(lowered_html: str) -> str:
+    """Drop forms whose CAPTCHA is part of a normal page (see CAPTCHA_ALLOWED_FORM_IDS)."""
+    for form_id in sel.CAPTCHA_ALLOWED_FORM_IDS:
+        pattern = rf"<form\b[^>]*\bid\s*=\s*['\"]?{re.escape(form_id.lower())}['\"\s>].*?</form>"
+        lowered_html = re.sub(pattern, "", lowered_html, flags=re.DOTALL)
+    return lowered_html
+
+
+def _has_class(lowered_html: str, name: str) -> bool:
+    """True if an element has exactly this class (not e.g. "g-recaptcha-bubble-arrow")."""
+    token = rf"(?<![\w-]){re.escape(name)}(?![\w-])"
+    return re.search(rf"\bclass\s*=\s*(['\"])[^'\"]*{token}[^'\"]*\1", lowered_html) is not None
+
+
 def detect_block(
     html: str,
     title: str = "",
@@ -85,6 +99,9 @@ def detect_block(
     if any(lowered_title.startswith(t) for t in sel.SECURITY_CHECK_TITLES):
         return BlockKind.SECURITY_CHECK
     if any(m.lower() in lowered_html for m in sel.SECURITY_CHECK_HTML_MARKERS):
+        return BlockKind.SECURITY_CHECK
+    widget_html = _without_allowed_forms(lowered_html)
+    if any(_has_class(widget_html, m.lower()) for m in sel.CAPTCHA_WIDGET_MARKERS):
         return BlockKind.SECURITY_CHECK
     if any(m in lowered_text for m in sel.SECURITY_CHECK_TEXT_MARKERS):
         return BlockKind.SECURITY_CHECK
@@ -213,7 +230,11 @@ def open_context(headed: bool = False) -> Iterator[BrowserContext]:
         context = p.chromium.launch_persistent_context(
             user_data_dir=str(profile),
             headless=not headed,
-            viewport={"width": 1280, "height": 900},
+            # A visible window opens maximised and the page fills it, so nothing (such as a
+            # cookie banner at the bottom) ends up below the edge of a small screen.
+            viewport=None if headed else {"width": 1280, "height": 900},
+            no_viewport=headed,
+            args=["--start-maximized"] if headed else [],
             locale="en-GB",
             timezone_id="Europe/London",
         )

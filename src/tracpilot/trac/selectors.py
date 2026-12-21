@@ -40,16 +40,21 @@ def require(value: str | None, name: str) -> str:
 # heading. TracPilot must stop when it sees this; only the applicant may complete it.
 
 SECURITY_CHECK_TITLES = ("just a moment",)
+# Markers only a challenge page carries: seeing one means the page is a security check.
 SECURITY_CHECK_HTML_MARKERS = (
     "_cf_chl_opt",
     "/cdn-cgi/challenge-platform/",
-    "cf-turnstile",
     "cf-chl-widget",
+)
+# "I'm not a robot" widgets. They count as a security check unless they sit inside one of
+# the forms below, where they belong to an ordinary page (discovered 2026-12-21: the Trac
+# home page has a reCAPTCHA on its "Create an account" form, not on "Sign in").
+CAPTCHA_WIDGET_MARKERS = (
     "g-recaptcha",
     "h-captcha",
-    "hcaptcha.com",
-    "recaptcha/api.js",
+    "cf-turnstile",
 )
+CAPTCHA_ALLOWED_FORM_IDS = ("StartRegistration",)
 SECURITY_CHECK_TEXT_MARKERS = (
     "please complete the security check",
     "verify you are human",

@@ -21,8 +21,9 @@ def test_real_trac_security_check_page_is_a_block() -> None:
 @pytest.mark.parametrize(
     "html",
     [
-        '<script src="https://www.google.com/recaptcha/api.js"></script>',
+        '<div class="g-recaptcha" data-sitekey="x"></div>',
         '<div class="h-captcha" data-sitekey="x"></div>',
+        '<div class="cf-turnstile" data-sitekey="x"></div>',
         "<p>Please verify you are human</p>",
     ],
 )
@@ -87,3 +88,27 @@ def test_undiscovered_selectors_refuse_to_guess() -> None:
 )
 def test_capture_slugs(url: str, slug: str) -> None:
     assert capture.slug_for(url) == slug
+
+
+SIGN_IN_PAGE = """<html><head><title>Welcome | Trac</title>
+<script src="https://www.google.com/recaptcha/api.js"></script></head><body>
+<form name="FrmCoreLogin-CandidateSignIn" id="FrmCoreLogin-CandidateSignIn" method="post">
+<input type="email" name="email"><input type="password" name="password"></form>
+<form name="StartRegistration" id="StartRegistration" method="post">
+<input type="email" name="emailaddress">
+<div class="g-recaptcha" id="StartRegistration.captcha" data-sitekey="x"></div></form>
+<div style="visibility: hidden"><div class="g-recaptcha-bubble-arrow"></div></div>
+</body></html>"""
+
+
+def test_create_account_recaptcha_is_not_a_block() -> None:
+    # The real Trac home page carries a reCAPTCHA on "Create an account" only.
+    assert detect_block(SIGN_IN_PAGE, "Welcome | Trac") is None
+
+
+def test_recaptcha_on_sign_in_form_is_a_block() -> None:
+    html = SIGN_IN_PAGE.replace(
+        '<input type="password" name="password">',
+        '<input type="password" name="password"><div class="g-recaptcha"></div>',
+    )
+    assert detect_block(html, "Welcome | Trac") is BlockKind.SECURITY_CHECK
