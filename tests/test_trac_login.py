@@ -140,7 +140,10 @@ def _ajax_trac(*steps: tuple[int, str]):
       const box = e.target.parentElement;
       for (const [ms, html] of {json.dumps(steps)}) setTimeout(() => box.innerHTML = html, ms);
     }});</script>"""
-    page = LOGIN_PAGE.replace("</body>", script.replace("</main>", "<\\/main>") + "</body>")
+    # Opened while signed out, the real page already shows this message before anything is
+    # submitted (seen 2026-12-22). It isn't an answer to the email and password.
+    start = _login_error_page("You must be signed in to view the page. Please sign in below")
+    page = start.replace("</body>", script.replace("</main>", "<\\/main>") + "</body>")
     assert script[:8] in page
 
     def handler(request):
@@ -190,3 +193,21 @@ def test_expired_passcode_is_not_called_a_wrong_password(isolated_home: Path) ->
     ):
         nav = Navigator(page, pause=no_pause, wait_seconds=60, cookie_wait_ms=0)
         session.ensure_logged_in(nav, lambda: (EMAIL, PASSWORD))
+
+
+def test_no_answer_is_not_called_a_wrong_password(isolated_home: Path, monkeypatch) -> None:
+    monkeypatch.setattr(session, "LOGIN_ANSWER_SECONDS", 1.0)
+    with offline_page(_ajax_trac()) as page, pytest.raises(session.SiteChanged, match="answer"):
+        nav = Navigator(page, pause=no_pause, wait_seconds=60, cookie_wait_ms=0)
+        session.ensure_logged_in(nav, lambda: (EMAIL, PASSWORD))
+
+
+def test_brief_error_while_submitting_is_ignored(isolated_home: Path) -> None:
+    loading = (
+        '<form id="FrmCoreLogin-CandidateSignIn">'
+        '<div class="full_validation alert-danger">Loading, please wait</div></form>'
+    )
+    steps = ((100, loading), (900, OTP_FORM), (2500, SIGNED_IN))
+    with offline_page(_ajax_trac(*steps)) as page:
+        nav = Navigator(page, pause=no_pause, wait_seconds=60, cookie_wait_ms=0)
+        assert session.ensure_logged_in(nav, lambda: (EMAIL, PASSWORD)) is True

@@ -419,14 +419,19 @@ class LoginState(StrEnum):
     OTHER = "other"  # between pages, or a page TracPilot doesn't know
 
 
-def login_state(page: Page) -> LoginState:
+LOGIN_ANSWER_SECONDS = 30.0
+
+
+def login_state(page: Page, shown_before: str | None = None) -> LoginState:
+    """What the page shows now. ``shown_before`` is a message the sign-in form already had
+    before anything was submitted, which therefore isn't an answer."""
     try:
         html = page.content()
         if signed_in(html):
             return LoginState.SIGNED_IN
         if _soup(html).select_one(sel.LOGIN.otp_form) is not None:
             return LoginState.CODE_NEEDED
-        if login_error_text(html):
+        if login_error_text(html) not in (None, shown_before):
             return LoginState.REJECTED
         if classify(page) is not None:
             return LoginState.BLOCKED
@@ -435,18 +440,27 @@ def login_state(page: Page) -> LoginState:
         return LoginState.OTHER
 
 
-def wait_for_login_result(page: Page, timeout_seconds: float = 30.0) -> LoginState:
+def wait_for_login_result(
+    page: Page, shown_before: str | None = None, settle_seconds: float = 2.0
+) -> LoginState:
     """Wait for Trac to answer the sign-in form.
 
     Trac answers in the background and then changes the page, so the page's load state says
-    nothing about whether the answer has arrived.
+    nothing about whether the answer has arrived. An error or block has to stay up for
+    ``settle_seconds``, so something shown briefly on the way isn't taken for the answer.
     """
-    deadline = time.monotonic() + timeout_seconds
+    deadline = time.monotonic() + LOGIN_ANSWER_SECONDS
+    previous, since = None, 0.0
     while True:
-        state = login_state(page)
-        if state not in (LoginState.FORM, LoginState.OTHER) or time.monotonic() >= deadline:
+        state = login_state(page, shown_before)
+        now = time.monotonic()
+        if state is not previous:
+            previous, since = state, now
+        if state in (LoginState.SIGNED_IN, LoginState.CODE_NEEDED):
             return state
-        if page.is_closed():
+        if state in (LoginState.REJECTED, LoginState.BLOCKED) and now - since >= settle_seconds:
+            return state
+        if now >= deadline or page.is_closed():
             return state
         page.wait_for_timeout(250)
 
@@ -530,24 +544,31 @@ def ensure_logged_in(
     form = page.locator(sel.LOGIN.form)
     form.get_by_label(sel.LOGIN.email_label, exact=True).fill(email)
     form.get_by_label(sel.LOGIN.password_label, exact=True).fill(password)
+    # Opened while signed out, the page already says "You must be signed in to view the page".
+    shown_before = login_error_text(page.content())
     nav.pause()
     form.get_by_role("button", name=sel.LOGIN.submit_button_name).click()
-    if wait_for_login_result(page) is LoginState.CODE_NEEDED:
+    state = wait_for_login_result(page, shown_before)
+    if state is LoginState.BLOCKED:
+        nav.settle()  # waits for the applicant, or raises
+        state = wait_for_login_result(page, shown_before)
+    if state is LoginState.CODE_NEEDED:
         wait_for_code(nav)
-    nav.settle()
-
-    html = page.content()
-    if signed_in(html):
+        state = LoginState.SIGNED_IN
+    if state is LoginState.SIGNED_IN:
+        nav.settle()
         emit(SessionEvent.LOGGED_IN)
         return True
-    error = login_error_text(html)
-    if error or has_login_form(html):
+    if state is LoginState.REJECTED:
         emit(SessionEvent.LOGIN_FAILED)
+        error = login_error_text(page.content())
         message = f" Trac said: {error}" if error else ""
         raise LoginFailed(
             "Trac didn't accept the saved email and password, so TracPilot stopped without "
             f"trying again.{message} Check them with `tracpilot setup --only trac`."
         )
+    if state is LoginState.FORM:
+        raise site_changed(page, "login", "Trac didn't answer the sign-in form.")
     raise site_changed(page, "login", "Signing in to Trac didn't reach a recognised page.")
 
 
