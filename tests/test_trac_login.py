@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
 
 from tests.browser import fixture_html, no_pause, offline_page
+from tracpilot import secrets
 from tracpilot.db import SessionEvent
-from tracpilot.trac import session
+from tracpilot.trac import saved_login, session
 from tracpilot.trac.session import CredentialsMissing, LoginFailed, Navigator
 
 LOGIN_PAGE = fixture_html("trac/login_page.html")
@@ -211,3 +213,83 @@ def test_brief_error_while_submitting_is_ignored(isolated_home: Path) -> None:
     with offline_page(_ajax_trac(*steps)) as page:
         nav = Navigator(page, pause=no_pause, wait_seconds=60, cookie_wait_ms=0)
         assert session.ensure_logged_in(nav, lambda: (EMAIL, PASSWORD)) is True
+
+
+# --------------------------------------------------------------------------- keeping the login
+
+
+class CookieTrac:
+    """Trac with a login cookie: pages show the dashboard only while the cookie is valid."""
+
+    def __init__(self) -> None:
+        self.valid = "abc"
+        self.posts = 0
+
+    def __call__(self, request):
+        if not request.url.startswith("https://apps.trac.jobs/"):
+            return None
+        if request.method == "POST":
+            self.posts += 1
+            cookie = f"<script>document.cookie = 'prs={self.valid}; path=/'</script>"
+            return 200, DASHBOARD.replace("</body>", cookie + "</body>")
+        show = (
+            f"<script>if (document.cookie.includes('prs={self.valid}'))"
+            """ document.body.innerHTML = '<a href="/sign-out">Sign out</a>';</script>"""
+        )
+        return 200, LOGIN_PAGE.replace("</body>", show + "</body>")
+
+
+def _credentials() -> tuple[str, str]:
+    return EMAIL, PASSWORD
+
+
+def test_login_is_kept_for_the_next_browser(isolated_home: Path, memory_keyring) -> None:
+    trac = CookieTrac()
+    with offline_page(trac) as page:
+        assert session.ensure_logged_in(_nav(page, []), _credentials) is True
+    first = saved_login.info()
+    assert first is not None
+
+    with offline_page(trac) as page:  # a new browser: its session cookies are gone
+        assert page.context.cookies() == []
+        assert session.ensure_logged_in(_nav(page, []), _credentials) is False
+    assert trac.posts == 1  # no second sign-in, so no second passcode
+    again = saved_login.info()
+    assert again.signed_in_at == first.signed_in_at
+    assert again.last_worked_at > first.last_worked_at
+
+    # Trac ends the login: it is forgotten, and TracPilot signs in again.
+    trac.valid = "new"
+    notes: list[str] = []
+    with offline_page(trac) as page:
+        nav = Navigator(page, pause=no_pause, notify=notes.append, cookie_wait_ms=0)
+        assert session.ensure_logged_in(nav, _credentials) is True
+    assert trac.posts == 2
+    assert "no longer accepts the saved login" in notes[0]
+    assert "abc" not in memory_keyring.store[("tracpilot", "trac_session")]
+    # Nothing but the keychain holds the cookie.
+    files = [p for p in isolated_home.rglob("*") if p.is_file()]
+    assert not any(b"prs" in p.read_bytes() for p in files)
+
+
+def test_refused_login_is_forgotten_even_if_signing_in_fails(isolated_home: Path) -> None:
+    trac = CookieTrac()
+    with offline_page(trac) as page:
+        session.ensure_logged_in(_nav(page, []), _credentials)
+    trac.valid = "new"
+    with offline_page(trac) as page, pytest.raises(CredentialsMissing):
+        session.ensure_logged_in(_nav(page, []), lambda: (None, None))
+    assert saved_login.info() is None
+
+
+def test_damaged_saved_login_is_ignored() -> None:
+    secrets.set_secret(secrets.SecretKey.TRAC_SESSION, "not json")
+    assert saved_login.info() is None
+    assert saved_login.restore(None) is False
+
+
+def test_ago() -> None:
+    now = datetime(2026, 12, 22, 12, tzinfo=UTC)
+    ages = [timedelta(seconds=5), timedelta(minutes=1), timedelta(hours=5), timedelta(days=3)]
+    said = [saved_login.ago(now - age, now) for age in ages]
+    assert said == ["just now", "1 minute ago", "5 hours ago", "3 days ago"]

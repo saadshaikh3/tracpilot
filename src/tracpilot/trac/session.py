@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from tracpilot import paths
 from tracpilot.db import SessionEvent
+from tracpilot.trac import saved_login
 from tracpilot.trac import selectors as sel
 
 if TYPE_CHECKING:
@@ -246,20 +247,6 @@ def open_context(headed: bool = False) -> Iterator[BrowserContext]:
 
 def first_page(context: BrowserContext) -> Page:
     return context.pages[0] if context.pages else context.new_page()
-
-
-def wait_until_closed(context: BrowserContext, poll_ms: int = 500) -> None:
-    """Block until the applicant closes every browser window."""
-    closed = {"done": False}
-    context.on("close", lambda _ctx: closed.update(done=True))
-    while not closed["done"]:
-        pages = [p for p in context.pages if not p.is_closed()]
-        if not pages:
-            break
-        try:
-            pages[0].wait_for_timeout(poll_ms)
-        except Exception:
-            break
 
 
 # --------------------------------------------------------------------------- site changes
@@ -518,15 +505,18 @@ def ensure_logged_in(
 ) -> bool:
     """Make sure the browser is signed in to Trac. Returns True if it had to sign in.
 
-    The saved session is reused when Trac still accepts it. Otherwise the email and
+    The login kept from the last run is reused when Trac still accepts it, and forgotten
+    when it doesn't. Otherwise the email and
     password are read from the keychain at this moment and typed into Trac's sign-in form;
     they are never written anywhere else. If Trac then asks for its one time passcode, a
     visible run waits for the applicant to type it. Wrong credentials stop the run (no retry).
     """
     page = nav.page
     emit = nav.on_event or (lambda _e: None)
+    kept = saved_login.info() if saved_login.restore(page.context) else None
     nav.goto(sel.LOGIN.dashboard_url)
     if signed_in(page.content()):
+        saved_login.save(page.context, new_login=False)
         return False
     if not has_login_form(page.content()):
         nav.goto(sel.LOGIN.url)
@@ -535,6 +525,13 @@ def ensure_logged_in(
         if not has_login_form(page.content()):
             raise site_changed(page, "login", "Couldn't find Trac's sign-in form.")
     emit(SessionEvent.LOGIN_EXPIRED)
+    saved_login.forget()
+    if kept and nav.notify:
+        nav.notify(
+            "Trac no longer accepts the saved login (signed in "
+            f"{saved_login.ago(kept.signed_in_at)}, last worked "
+            f"{saved_login.ago(kept.last_worked_at)}), so TracPilot signs in again."
+        )
 
     email, password = (credentials or _keychain_credentials)()
     if not email or not password:
@@ -558,6 +555,8 @@ def ensure_logged_in(
     if state is LoginState.SIGNED_IN:
         nav.settle()
         emit(SessionEvent.LOGGED_IN)
+        if not saved_login.save(page.context, new_login=True) and nav.notify:
+            nav.notify("The login couldn't be saved, so the next run has to sign in again.")
         return True
     if state is LoginState.REJECTED:
         emit(SessionEvent.LOGIN_FAILED)
@@ -570,6 +569,18 @@ def ensure_logged_in(
     if state is LoginState.FORM:
         raise site_changed(page, "login", "Trac didn't answer the sign-in form.")
     raise site_changed(page, "login", "Signing in to Trac didn't reach a recognised page.")
+
+
+def wait_for_manual_login(nav: Navigator, poll_seconds: float = 1.0) -> bool:
+    """Wait while the applicant signs in by hand, then keep the login."""
+    deadline = time.monotonic() + nav.wait_seconds
+    while not nav.page.is_closed() and time.monotonic() < deadline:
+        if login_state(nav.page) is LoginState.SIGNED_IN:
+            saved_login.save(nav.page.context, new_login=True)
+            return True
+        with suppress(Exception):
+            nav.page.wait_for_timeout(int(poll_seconds * 1000))
+    return False
 
 
 def _keychain_credentials() -> tuple[str | None, str | None]:

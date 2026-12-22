@@ -246,3 +246,57 @@ def test_setup_accepts_a_quoted_data_folder(tmp_path, isolated_home) -> None:
     result = runner.invoke(app, ["setup", "--only", "data"], input=f'"{target}"\n')
     assert result.exit_code == 0, result.output
     assert paths.read_data_dir() == target.resolve()
+
+
+def test_profile_step_can_reuse_downloaded_applications(tmp_path, monkeypatch) -> None:
+    from tests.test_profile_sources import make_import
+    from tracpilot import cli, db, paths
+    from tracpilot.config import Settings, save_settings
+    from tracpilot.drafting.backends import base
+
+    layout = paths.DataLayout(tmp_path / "data").ensure()
+    paths.write_data_dir(layout.root)
+    save_settings(Settings(), layout.settings_file)
+    with db.open_db(layout.db_path) as conn:
+        make_import(layout, conn, "300", "2026-10-17", "GMC number 7654321")
+
+    def no_trac(*_args, **_kwargs):
+        raise AssertionError("Trac must not be opened")
+
+    seen: list[str] = []
+
+    class Stop(Exception):
+        pass
+
+    class Backend:
+        def generate_json(self, system, user, schema, *, model=None):
+            seen.append(user)
+            raise Stop
+
+    monkeypatch.setattr(cli, "_import_from_trac", no_trac)
+    monkeypatch.setattr(base, "make_backend", lambda *_a, **_k: Backend())
+    # Sources: past applications; then Enter, because without a saved login the default is no.
+    result = runner.invoke(app, ["setup", "--only", "profile"], input="1\n\n")
+    assert isinstance(result.exception, Stop), result.output
+    assert "already have 1 applications" in result.output
+    assert "GMC number 7654321" in seen[0]
+
+
+def test_status_shows_how_long_the_trac_login_lasted(tmp_path, monkeypatch) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from tracpilot import paths, secrets
+
+    layout = paths.DataLayout(tmp_path / "data").ensure()
+    monkeypatch.setattr(paths, "require_layout", lambda: layout)
+    now = datetime.now(UTC)
+    kept = {
+        "signed_in_at": (now - timedelta(days=2, hours=1)).isoformat(),
+        "last_worked_at": (now - timedelta(hours=3, minutes=1)).isoformat(),
+        "cookies": [{"name": "prs", "value": "hidden-value"}],
+    }
+    secrets.set_long_secret(secrets.SecretKey.TRAC_SESSION, json.dumps(kept))
+    result = runner.invoke(app, ["status"])
+    assert "signed in 2 days ago" in result.output and "3 hours ago" in result.output
+    assert "hidden-value" not in result.output

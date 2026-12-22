@@ -157,6 +157,7 @@ def _step_trac() -> None:
         password = ""
         while not password:
             password = Prompt.ask("Trac password (hidden as you type)", password=True)
+        secrets.delete_long_secret(secrets.SecretKey.TRAC_SESSION)  # may be another account's
         secrets.set_secret(secrets.SecretKey.TRAC_EMAIL, email)
         secrets.set_secret(secrets.SecretKey.TRAC_PASSWORD, password)
     except secrets.KeychainError as exc:
@@ -165,7 +166,8 @@ def _step_trac() -> None:
     console.print("[green]Stored in the keychain.[/] It is never written to any file.")
     console.print(
         "When TracPilot signs in, Trac may email you a one time passcode. Type it in the "
-        "browser window that opens; TracPilot waits for you."
+        "browser window that opens; TracPilot waits for you. It then keeps you signed in, in "
+        "the keychain, for as long as Trac allows."
     )
 
 
@@ -304,7 +306,7 @@ def _signed_in_trac(
     """A browser signed in to Trac with the keychain credentials; yields a Navigator."""
     from playwright.sync_api import Error as BrowserError
 
-    from tracpilot.trac import session
+    from tracpilot.trac import saved_login, session
 
     headed = settings.trac_browser.visible if headed is None else headed
     record = _event_recorder(layout, note)
@@ -324,6 +326,7 @@ def _signed_in_trac(
             raise TracUnavailable(str(exc)) from exc
         try:
             yield nav
+            saved_login.save(context, new_login=False)  # Trac may have renewed the cookie
         except BrowserError as exc:  # window closed, network down ...
             raise TracUnavailable(
                 f"the browser stopped responding ({str(exc).splitlines()[0]}). What was already "
@@ -417,6 +420,7 @@ def _step_profile(documents: Path | None) -> None:
     from tracpilot.drafting.backends.base import BackendError, make_backend
     from tracpilot.profile import builder, review, sources
     from tracpilot.profile.models import load_profile, save_profile
+    from tracpilot.trac import saved_login
 
     console.rule("Your profile")
     layout, settings = _settings_for_edit()
@@ -472,7 +476,15 @@ def _step_profile(documents: Path | None) -> None:
 
         import_failed = False
         if chosen.past_applications:
-            if not _has_trac_credentials():
+            with db.open_db(layout.db_path) as conn:
+                have = len(sources.application_sources(layout, conn, 1000))
+            if have and not Confirm.ask(
+                f"You already have {have} applications downloaded. Open Trac to check for more? "
+                "(Say yes if the last download was interrupted.)",
+                default=saved_login.info() is not None,
+            ):
+                console.print("Using the applications already downloaded.")
+            elif not _has_trac_credentials():
                 err.print(
                     "[yellow]Your Trac login isn't saved yet, so past applications can't "
                     "be downloaded. Run `tracpilot setup --only trac` first.[/]"
@@ -712,7 +724,7 @@ def login(
     if not headed:
         err.print("Logging in needs a visible browser: run `tracpilot login --headed`.")
         raise typer.Exit(2)
-    from tracpilot.trac import session
+    from tracpilot.trac import saved_login, session
 
     settings, layout = _trac_context()
     have_credentials = secrets.has_secret(secrets.SecretKey.TRAC_EMAIL) and secrets.has_secret(
@@ -749,15 +761,25 @@ def login(
                 )
             else:
                 nav.goto(session.sel.LOGIN.dashboard_url)
-                console.print("Sign in in the browser window, then close it.")
-                session.wait_until_closed(context)
+                console.print("Sign in in the browser window. It closes by itself afterwards.")
+                if not session.wait_for_manual_login(nav):
+                    err.print("[red]The window closed or time ran out before you signed in.[/]")
+                    raise typer.Exit(1)
         except session.BlockDetected as exc:
             err.print(f"[red]{exc}[/]")
             raise typer.Exit(1) from None
         except (session.LoginFailed, session.CredentialsMissing, session.SiteChanged) as exc:
             err.print(f"[red]{exc}[/]")
             raise typer.Exit(1) from None
-    console.print("[green]Session saved.[/]")
+    kept = saved_login.info()
+    if kept:
+        console.print(
+            "[green]Login saved in the keychain[/] "
+            f"(signed in {saved_login.ago(kept.signed_in_at)})."
+            " The next run reuses it if Trac still accepts it."
+        )
+    else:
+        console.print("[yellow]The login couldn't be saved; the next run signs in again.[/]")
 
 
 @app.command()
@@ -953,7 +975,14 @@ def status() -> None:
     console.print(table)
     console.print(_session_line(summary))
     from tracpilot.profile import builder
+    from tracpilot.trac import saved_login
 
+    kept = saved_login.info()
+    if kept:
+        console.print(
+            f"[bold]Trac login:[/] saved; signed in {saved_login.ago(kept.signed_in_at)}, "
+            f"last worked {saved_login.ago(kept.last_worked_at)}"
+        )
     pending = builder.load_pending(layout)
     if pending:
         console.print(

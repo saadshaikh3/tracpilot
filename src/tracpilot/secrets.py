@@ -21,6 +21,7 @@ SERVICE = "tracpilot"
 class SecretKey(StrEnum):
     TRAC_EMAIL = "trac_email"
     TRAC_PASSWORD = "trac_password"
+    TRAC_SESSION = "trac_session"  # Trac's login cookie: as sensitive as the password
     ANTHROPIC_API_KEY = "anthropic_api_key"
     SMTP_PASSWORD = "smtp_password"
 
@@ -61,6 +62,58 @@ def delete_secret(key: SecretKey) -> bool:
     return True
 
 
+# Windows refuses keychain entries over 1280 characters, so a long value is split over
+# "<key>", "<key>.1", "<key>.2" ... The first entry starts with the number of parts.
+_PART_CHARS = 1000
+_MAX_PARTS = 16
+
+
+def set_long_secret(key: SecretKey, value: str) -> None:
+    parts = [value[i : i + _PART_CHARS] for i in range(0, len(value), _PART_CHARS)]
+    if not 1 <= len(parts) <= _MAX_PARTS:
+        raise ValueError(f"the value for {key.value} is empty or too long")
+    delete_long_secret(key)
+    try:
+        for n, part in enumerate(parts[1:], 1):
+            keyring.set_password(SERVICE, f"{key.value}.{n}", part)
+        keyring.set_password(SERVICE, key.value, f"{len(parts)}|{parts[0]}")
+    except Exception as exc:  # the Windows backend raises its own error types
+        with contextlib.suppress(KeychainError):
+            delete_long_secret(key)
+        raise _wrap("store", key.value, exc) from None
+
+
+def get_long_secret(key: SecretKey) -> str | None:
+    """The whole value, or None if it isn't stored or a part is missing."""
+    count, found, first = (get_secret(key) or "").partition("|")
+    if not found or not count.isdigit():
+        return None
+    parts = [first]
+    for n in range(1, int(count)):
+        try:
+            part = keyring.get_password(SERVICE, f"{key.value}.{n}")
+        except keyring.errors.KeyringError as exc:
+            raise _wrap("read", key.value, exc) from None
+        if part is None:
+            return None
+        parts.append(part)
+    return "".join(parts)
+
+
+def delete_long_secret(key: SecretKey) -> bool:
+    """Delete every part. Returns False if there was nothing."""
+    found = delete_secret(key)
+    for n in range(1, _MAX_PARTS):
+        try:
+            keyring.delete_password(SERVICE, f"{key.value}.{n}")
+            found = True
+        except keyring.errors.PasswordDeleteError:
+            continue
+        except keyring.errors.KeyringError as exc:
+            raise _wrap("delete", key.value, exc) from None
+    return found
+
+
 def has_secret(key: SecretKey) -> bool:
     return get_secret(key) is not None
 
@@ -82,7 +135,8 @@ def delete_all() -> DeleteReport:
     report = DeleteReport(deleted=[], absent=[], failed={})
     for key in SecretKey:
         try:
-            (report.deleted if delete_secret(key) else report.absent).append(key.value)
+            delete = delete_long_secret if key is SecretKey.TRAC_SESSION else delete_secret
+            (report.deleted if delete(key) else report.absent).append(key.value)
         except KeychainError as exc:
             report.failed[key.value] = str(exc)
     return report
