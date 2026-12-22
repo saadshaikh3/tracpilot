@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal
 
 from tracpilot import paths
 from tracpilot.profile.cv_import import SUPPORTED, read_document_text
-from tracpilot.trac.past_applications import ATTACHMENTS_DIR, COPY_DIR
+from tracpilot.trac.past_applications import ATTACHMENTS_DIR, COPY_DIR, read_meta
 
 if TYPE_CHECKING:
     import sqlite3
@@ -56,7 +56,12 @@ def application_sources(layout: DataLayout, conn: sqlite3.Connection, limit: int
     from tracpilot import db
 
     out: list[Source] = []
-    for row in db.recent_imports(conn, limit):
+    for row in db.recent_imports(conn):
+        if len(out) == limit:
+            break
+        meta = read_meta(layout, row["archive_dir"])
+        if meta is None or not meta["text_chars"]:
+            continue  # no readable copy of the form
         folder = layout.root / row["archive_dir"]
         form = folder / COPY_DIR / "application.md"
         parts = [form.read_text(encoding="utf-8")] if form.exists() else []
@@ -68,7 +73,8 @@ def application_sources(layout: DataLayout, conn: sqlite3.Connection, limit: int
                     parts.append(f"## Attached document: {doc.name}\n\n{_clip(text, 20_000)}")
         if not parts:
             continue
-        date = (row["status_date"] or "")[:10] or None
+        # When it was submitted, not when the outcome arrived: that decides which is newer.
+        date = meta["submission_date"] or (row["status_date"] or "")[:10] or None
         out.append(
             Source(
                 kind="trac_application",

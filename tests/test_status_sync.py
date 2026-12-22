@@ -15,14 +15,14 @@ def test_parse_application_list() -> None:
     assert first.title == "Clinical Fellow in Emergency Medicine"
     assert first.employer == "Example University Health Board"
     assert first.status_text == "Deadline passed"
-    assert first.status is AppStatus.UNDER_REVIEW
+    assert first.status is None
     assert first.status_date_label == "This vacancy closed on"
     assert first.status_date == "2026-12-14T00:00"
     assert first.details["Main area"] == "Emergency Medicine"
     assert first.details["Grade"] == "(NHS Medical & Dental: Specialty Doctor)"
     assert first.manage_url == "https://apps.trac.jobs/application/100000001?_ts=1"
     assert [r.status for r in rows] == [
-        AppStatus.UNDER_REVIEW,
+        None,
         AppStatus.REJECTED,
         AppStatus.INTERVIEW,
     ]

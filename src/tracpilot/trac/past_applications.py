@@ -3,10 +3,9 @@
 Read-only: TracPilot opens each submitted application, saves what it shows and downloads the
 documents attached to it. It never edits, withdraws or resubmits anything here.
 
-The read-only view of a submitted application hasn't been confirmed on the real site yet, so
-the importer saves the whole summary page (and a "view application" page, if one of the
-expected links is there) plus every linked document. The first real import therefore also
-provides the fixtures for confirming the selectors.
+Trac offers the submitted form as a file ("Download application"). Applications that were
+started but never submitted are listed too, as "Deadline passed"; they are skipped, because
+the applicant never declared what they contain.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
@@ -188,6 +187,8 @@ def document_links(html: str, base_url: str) -> list[DocumentLink]:
         url = urljoin(base_url, href)
         if urlparse(url).netloc != base_host:  # only Trac's own files
             continue
+        if "downloadapp" in href.lower():  # the application itself, saved separately
+            continue
         if not pattern.search(href) or url in seen:
             continue
         seen.add(url)
@@ -226,46 +227,92 @@ class ImportedApplication:
     folder: str  # relative to the data folder
     documents: list[str] = field(default_factory=list)  # file names in attachments/
     text_chars: int = 0
-    view_page_found: bool = False
+    submission_date: str | None = None  # YYYY-MM-DD
+
+
+class DownloadFailed(RuntimeError):
+    """Trac didn't return the submitted application."""
+
+
+def submission_date(summary_html: str) -> str | None:
+    """When the application was submitted, or None if it never was."""
+    soup = BeautifulSoup(summary_html, "html.parser")
+    text = " ".join((soup.select_one(APPLICATION_PAGE.content) or soup).get_text(" ").split())
+    match = re.search(APPLICATION_PAGE.submission_date_pattern, text)
+    return datetime.strptime(match.group(1), "%d-%b-%Y").date().isoformat() if match else None
+
+
+def _summary_text(html: str) -> str:
+    """The applicant's part of the summary page, without the employer's "About" text."""
+    header = parse_application_header(html)
+    lines = []
+    if header:
+        lines = [f"# {header.title}", f"Ref: {header.job_ref}", f"Status: {header.status_text}"]
+    _, found, history = page_to_text(html).partition("## Application history")
+    return "\n\n".join([*lines, f"{found}{history}".strip()]).strip() + "\n"
+
+
+def _save_application_copy(nav: Navigator, url: str, copy_dir: Path) -> str:
+    """Fetch the submitted form, save it as application.<type> and return its text."""
+    from tracpilot.profile.cv_import import read_document_text
+    from tracpilot.trac.session import detect_block, has_login_form
+
+    nav.pause()
+    status, headers, body = _fetch(nav.page, url)
+    if not 200 <= status < 300 or not body:
+        raise DownloadFailed(f"Trac answered with status {status}")
+    kind = (headers.get("content-type") or "").lower()
+    if body.startswith(b"%PDF"):
+        suffix = ".pdf"
+    elif body.startswith(b"PK") and "html" not in kind:
+        suffix = ".docx"
+    elif "html" in kind or body.lstrip()[:1] == b"<":
+        html = body.decode("utf-8", errors="replace")
+        if has_login_form(html) or detect_block(html, status=status):
+            raise DownloadFailed("Trac showed a sign-in or security page instead of the file")
+        paths.atomic_write_text(copy_dir / "application.html", html)
+        return page_to_text(html)
+    else:
+        name = _filename_from(headers.get("content-disposition"), url, 1)
+        suffix = Path(name).suffix.lower() or ".bin"
+    path = copy_dir / f"application{suffix}"
+    path.write_bytes(body)
+    return read_document_text(path) or ""
 
 
 def import_application(
     nav: Navigator, row: TracApplication, layout: DataLayout, folder: Path | None = None
-) -> ImportedApplication:
-    """Save one submitted application and its documents. Overwrites an earlier copy."""
-    folder = folder or layout.applications / application_folder_name(
-        row.status_date, row.employer, row.title, row.job_ref or row.application_id
-    )
-    copy_dir = folder / COPY_DIR
-    copy_dir.mkdir(parents=True, exist_ok=True)
+) -> ImportedApplication | None:
+    """Save one submitted application and its documents. Overwrites an earlier copy.
 
+    Returns None, saving nothing, if the application was never submitted.
+    """
     nav.goto(
         row.manage_url or APPLICATION_PAGE.url_template.format(application_id=row.application_id)
     )
-    summary_html = nav.page.content()
+    page_url, summary_html = nav.page.url, nav.page.content()
+    soup = BeautifulSoup(summary_html, "html.parser")
+    link = soup.select_one(APPLICATION_PAGE.download_link)
+    submitted_on = submission_date(summary_html)
+    if link is None and submitted_on is None:
+        if parse_application_header(summary_html) is None:
+            raise DownloadFailed("Trac didn't show the application summary page")
+        return None
+
+    folder = folder or layout.applications / application_folder_name(
+        submitted_on or row.status_date, row.employer, row.title, row.job_ref or row.application_id
+    )
+    copy_dir = folder / COPY_DIR
+    copy_dir.mkdir(parents=True, exist_ok=True)
     paths.atomic_write_text(copy_dir / "summary.html", summary_html)
-    pages = [(nav.page.url, summary_html)]
+    form_text = ""
+    if link is not None:
+        form_text = _save_application_copy(nav, urljoin(page_url, link["href"]), copy_dir)
+    paths.atomic_write_text(
+        copy_dir / "application.md", _summary_text(summary_html) + "\n" + form_text
+    )
 
-    view_found = False
-    for name in APPLICATION_PAGE.view_link_names:
-        link = nav.page.get_by_role("link", name=name, exact=False)
-        if link.count() == 0:
-            continue
-        href = link.first.get_attribute("href")
-        if href and not href.startswith(("#", "javascript:")):
-            target = urljoin(nav.page.url, href)
-            if not re.search(r"\.(pdf|docx?)(\?|$)", target, re.IGNORECASE):
-                nav.goto(target)
-                view_html = nav.page.content()
-                paths.atomic_write_text(copy_dir / "application.html", view_html)
-                pages.append((nav.page.url, view_html))
-                view_found = True
-        break
-
-    text = "\n\n".join(page_to_text(html) for _, html in pages)
-    paths.atomic_write_text(copy_dir / "application.md", text)
-
-    documents = _download_documents(nav, pages, folder / ATTACHMENTS_DIR)
+    documents = _download_documents(nav, [(page_url, summary_html)], folder / ATTACHMENTS_DIR)
     header = parse_application_header(summary_html)
     imported = ImportedApplication(
         application_id=row.application_id,
@@ -276,8 +323,8 @@ def import_application(
         status_date=row.status_date,
         folder=folder.relative_to(layout.root).as_posix(),
         documents=documents,
-        text_chars=len(text),
-        view_page_found=view_found,
+        text_chars=len(form_text),
+        submission_date=submitted_on,
     )
     meta = asdict(imported) | {"imported_at": date.today().isoformat(), "details": row.details}
     paths.atomic_write_text(copy_dir / "meta.json", json.dumps(meta, indent=2) + "\n")
@@ -331,6 +378,19 @@ def _download_documents(nav: Navigator, pages: list[tuple[str, str]], target: Pa
     return saved
 
 
+MAX_FAILURES_IN_A_ROW = 3
+
+
+def read_meta(layout: DataLayout, archive_dir: str) -> dict | None:
+    """meta.json of an imported application, or None if it has no usable copy."""
+    path = layout.root / archive_dir / COPY_DIR / "meta.json"
+    if not archive_dir or not path.exists():
+        return None
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    # Copies from before 2026-12-22 have no submission date and no form: import them again.
+    return meta if "submission_date" in meta else None
+
+
 def import_submitted_applications(
     nav: Navigator,
     layout: DataLayout,
@@ -340,22 +400,57 @@ def import_submitted_applications(
     limit: int | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> list[ImportedApplication]:
-    """Import every submitted application not imported before (or all, with ``reimport``)."""
+    """Import every submitted application not imported before (or all, with ``reimport``).
+
+    Each one is recorded as soon as it is saved, so an interrupted import carries on where
+    it stopped. One that can't be downloaded is reported and tried again next time.
+    """
+    from playwright.sync_api import Error as BrowserError
+
     from tracpilot import db
 
+    say = progress or (lambda _msg: None)
     rows = [r for r in list_applications(nav) if is_submitted(r)]
-    done = db.imported_application_ids(conn)
+    done = {
+        r["application_id"]
+        for r in db.all_imports(conn)
+        if not r["archive_dir"] or read_meta(layout, r["archive_dir"])
+    }
     todo = [r for r in rows if reimport or r.application_id not in done]
     if limit is not None:
         todo = todo[:limit]
     imported: list[ImportedApplication] = []
+    failures = 0
     for i, row in enumerate(todo, 1):
-        if progress:
-            progress(f"({i}/{len(todo)}) {row.title}, {row.employer}")
+        say(f"({i}/{len(todo)}) {row.title}, {row.employer}")
         existing = db.import_folder(conn, row.application_id)
-        result = import_application(
-            nav, row, layout, folder=layout.root / existing if existing else None
-        )
+        usable = existing and read_meta(layout, existing)
+        try:
+            result = import_application(
+                nav, row, layout, folder=layout.root / existing if usable else None
+            )
+        except (BrowserError, DownloadFailed, OSError) as exc:
+            failures += 1
+            if nav.page.is_closed() or failures >= MAX_FAILURES_IN_A_ROW:
+                raise
+            say(f"    couldn't be downloaded, will try next time ({str(exc).splitlines()[0]})")
+            continue
+        failures = 0
+        if result is None:
+            say("    started but never submitted, so it's skipped")
+            db.record_import(  # no folder: remembered so it isn't opened every day
+                conn,
+                ImportedApplication(
+                    application_id=row.application_id,
+                    job_ref=row.job_ref,
+                    title=row.title,
+                    employer=row.employer,
+                    status_text=row.status_text,
+                    status_date=row.status_date,
+                    folder="",
+                ),
+            )
+            continue
         db.record_import(conn, result)
         imported.append(result)
     return imported

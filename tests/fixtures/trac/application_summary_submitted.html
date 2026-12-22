@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- Test fixture. The header markup copies the real Application summary page (captured
-     2026-12-21 on a draft). The body below it is INVENTED: the page for a submitted
-     application has not been captured yet. All values are fake. -->
+     2026-12-21 on a draft), and the download link and history copy a submitted one (seen
+     2026-12-22). The rest is INVENTED. All values are fake. -->
 <html lang="en"><head><title>Clinical Fellow in Emergency Medicine | Application summary | Trac</title></head>
 <body>
 <nav><a href="/dashboard">Dashboard</a><a href="/sign-out">Sign out</a></nav>
@@ -16,7 +16,12 @@
 <p class="desktop-status status-date"><strong> Last update: </strong> 14-Dec-2026</p></div></div>
 </div></div></div>
 <h2>Application for employment</h2>
-<p><a href="/application/100000001/view">View application</a></p>
+<h2>About</h2><p>Employer blurb that says nothing about the applicant.</p>
+<h2>Application history</h2>
+<input type="button" value="View application"/>
+<a class="btn btn-primary" href="/application/100000001?DownloadApp=1" target="_blank">Download application</a>
+<dl><div><dt>Started application date</dt><dd>17-Oct-2026 09:43</dd></div>
+<div><dt>Submission date</dt><dd>17-Oct-2026</dd></div></dl>
 <p>Supporting documents: <a href="/application/100000001/document/download/555">ALS certificate.pdf</a>
 and <a href="mailto:recruitment@example.test">email us</a>, <a href="https://www.example.test/info.pdf">external</a></p>
 </main>

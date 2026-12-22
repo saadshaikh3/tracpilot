@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 
 from tracpilot import db, paths
@@ -16,6 +17,8 @@ def make_import(
     folder = layout.applications / f"{date}_trust_job_{app_id}"
     (folder / "trac_copy").mkdir(parents=True)
     (folder / "trac_copy" / "application.md").write_text(text, encoding="utf-8")
+    meta = {"submission_date": date, "text_chars": len(text)}
+    (folder / "trac_copy" / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     for name, body in (docs or {}).items():
         (folder / "attachments").mkdir(exist_ok=True)
         (folder / "attachments" / name).write_text(body, encoding="utf-8")

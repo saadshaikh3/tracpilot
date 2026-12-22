@@ -247,19 +247,12 @@ class ApplicationPageSelectors:
     title: str = ".application-header .app-vac-title"
     status_date: str = ".application-header .status-date"
     content: str = "main, #main-content"
-    # NOT YET CONFIRMED on a submitted application (needs a capture). Until then the importer
-    # tries these accessible names for a read-only view of the submitted form, and falls back
-    # to saving the summary page itself.
-    view_link_names: tuple[str, ...] = (
-        "View application",
-        "View your application",
-        "View application form",
-        "View submitted application",
-        "Print application",
-        "Download application",
-        "Download a copy",
-        "Application form",
-    )
+    # Discovered 2026-12-22. The link answers with the submitted form as a file, so it is
+    # fetched, never opened as a page. ("View application" beside it is a script button.)
+    download_link: str = "a[href*='DownloadApp']"
+    # The history gives this only for applications that were really submitted. A draft whose
+    # vacancy closed is listed as "Deadline passed" and has no such line.
+    submission_date_pattern: str = r"Submission date:?\s*(\d{1,2}-[A-Za-z]{3}-\d{4})"
     # Links that look like documents attached to the application.
     document_href_pattern: str = (
         r"(\.(pdf|docx?|rtf|odt|txt|jpe?g|png)(\?|$))|download|attachment|document|/file"

@@ -302,6 +302,8 @@ def _signed_in_trac(
     settings: Settings, layout: paths.DataLayout | None, note: str, headed: bool | None = None
 ):
     """A browser signed in to Trac with the keychain credentials; yields a Navigator."""
+    from playwright.sync_api import Error as BrowserError
+
     from tracpilot.trac import session
 
     headed = settings.trac_browser.visible if headed is None else headed
@@ -320,7 +322,13 @@ def _signed_in_trac(
             session.SiteChanged,
         ) as exc:
             raise TracUnavailable(str(exc)) from exc
-        yield nav
+        try:
+            yield nav
+        except BrowserError as exc:  # window closed, network down ...
+            raise TracUnavailable(
+                f"the browser stopped responding ({str(exc).splitlines()[0]}). What was already "
+                "downloaded is kept; run the command again to carry on."
+            ) from exc
 
 
 def _import_from_trac(
@@ -350,15 +358,15 @@ def _import_from_trac(
                 reimport=reimport,
                 progress=lambda msg: console.print(f"  {msg}"),
             )
-        except (BlockDetected, SiteChanged) as exc:
+        except (BlockDetected, SiteChanged, past_applications.DownloadFailed) as exc:
             raise TracUnavailable(str(exc)) from exc
     docs = sum(len(i.documents) for i in imported)
     console.print(f"[green]Downloaded {len(imported)} applications[/] ({docs} documents).")
-    if imported and not any(i.view_page_found for i in imported):
+    unreadable = [i for i in imported if not i.text_chars]
+    if unreadable:
         console.print(
-            "[yellow]Note:[/] no separate 'view application' page was found, so the summary "
-            "pages were saved instead. If the profile comes out thin, please tell the "
-            "developer so the selectors can be confirmed."
+            f"[yellow]Note:[/] no text could be read from {len(unreadable)} of them, so they "
+            "won't be used for your profile."
         )
     return imported
 

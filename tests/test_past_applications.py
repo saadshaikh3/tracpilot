@@ -6,6 +6,7 @@ import re
 import pytest
 
 from tests.browser import fixture_html, no_pause, offline_page
+from tests.test_cv_import import _tiny_pdf
 from tracpilot import db, paths
 from tracpilot.reconcile.status_sync import TracApplication
 from tracpilot.storage import archive
@@ -77,6 +78,16 @@ def test_folder_and_file_names() -> None:
     assert archive.safe_filename("   ") == "document"
 
 
+# A draft whose vacancy closed: no download link and no submission date (seen 2026-12-22).
+NEVER_SUBMITTED = re.sub(
+    r"<h2>Application history</h2>.*?</main>",
+    "<h2>Application history</h2><p>Draft: Started application date: 13-Dec-2026</p></main>",
+    fixture_html("trac/application_summary_submitted.html"),
+    flags=re.DOTALL,
+)
+PDF_HEADERS = {"content-type": "application/pdf"}
+
+
 class FakeTrac:
     """Serves the applications list (one page of three) and the application pages."""
 
@@ -90,8 +101,10 @@ class FakeTrac:
             if "_pg=2" in url:
                 return 200, "<html><body><main>No more</main></body></html>"
             return 200, fixture_html("trac/application_list.html")
-        if re.search(r"/application/\d+/view", url):
-            return 200, fixture_html("trac/application_view_submitted.html")
+        if "DownloadApp" in url:
+            raise AssertionError("the download link must be fetched, not opened as a page")
+        if "/application/100000002" in url:
+            return 200, NEVER_SUBMITTED
         if re.search(r"/application/\d+", url):
             return 200, fixture_html("trac/application_summary_submitted.html")
         return None
@@ -99,48 +112,38 @@ class FakeTrac:
 
 def test_import_saves_copy_documents_and_index(tmp_path, monkeypatch) -> None:
     layout = paths.DataLayout(tmp_path / "data").ensure()
-    fetched: list[str] = []
+    form = _tiny_pdf(["GMC number 7654321 and six months in emergency medicine"])
 
     def fake_fetch(page, url):
-        fetched.append(url)
-        return (
-            200,
-            {
-                "content-type": "application/pdf",
-                "content-disposition": 'attachment; filename="ALS certificate.pdf"',
-            },
-            b"%PDF",
-        )
+        if "DownloadApp" in url:
+            return 200, PDF_HEADERS, form
+        name = 'attachment; filename="ALS certificate.pdf"'
+        return 200, PDF_HEADERS | {"content-disposition": name}, b"%PDF"
 
     monkeypatch.setattr(pa, "_fetch", fake_fetch)
     trac = FakeTrac()
+    said: list[str] = []
     with offline_page(trac) as page, db.open_db(layout.db_path) as conn:
         nav = Navigator(page, pause=no_pause, cookie_wait_ms=0)
-        imported = pa.import_submitted_applications(nav, layout, conn)
-        assert [i.application_id for i in imported] == ["100000001", "100000002", "100000003"]
+        # An import from before the form was downloaded is done again.
+        old = pa.ImportedApplication("100000001", "R", "T", "E", "X", None, "applications/old")
+        db.record_import(conn, old)
+
+        imported = pa.import_submitted_applications(nav, layout, conn, progress=said.append)
+        assert [i.application_id for i in imported] == ["100000001", "100000003"]
+        assert any("never submitted" in line for line in said)
         first = imported[0]
-        assert first.view_page_found and first.documents == ["ALS certificate.pdf"]
+        assert first.documents == ["ALS certificate.pdf"]
         folder = layout.root / first.folder
-        assert (
-            folder.name == "2026-12-14_example-university-health-board_clinical-fellow-in-"
-            "emergency-medicine_100-ex-1000001"
-        )
+        assert folder.name.startswith("2026-10-17_")  # submitted, not when the status changed
         copy = folder / pa.COPY_DIR
-        assert {p.name for p in copy.iterdir()} == {
-            "summary.html",
-            "application.html",
-            "application.md",
-            "meta.json",
-        }
-        assert "First name: Alex" in (copy / "application.md").read_text("utf-8")
+        names = {"summary.html", "application.pdf", "application.md", "meta.json"}
+        assert {p.name for p in copy.iterdir()} == names
+        text = (copy / "application.md").read_text("utf-8")
+        assert "GMC number 7654321" in text and "Employer blurb" not in text
         meta = json.loads((copy / "meta.json").read_text("utf-8"))
-        assert meta["application_id"] == "100000001" and meta["status_text"] == "Deadline passed"
-        assert (folder / pa.ATTACHMENTS_DIR / "ALS certificate.pdf").read_bytes() == b"%PDF"
-        assert db.imported_application_ids(conn) == {"100000001", "100000002", "100000003"}
-        assert [r["application_id"] for r in db.recent_imports(conn, 2)] == [
-            "100000003",
-            "100000002",
-        ]
+        assert meta["submission_date"] == "2026-10-17" and meta["text_chars"] > 20
+        assert [r["application_id"] for r in db.recent_imports(conn)] == ["100000003", "100000001"]
 
         # A second run finds nothing new and opens no application pages.
         trac.visited.clear()
@@ -150,3 +153,28 @@ def test_import_saves_copy_documents_and_index(tmp_path, monkeypatch) -> None:
         # --all downloads again into the same folders.
         again = pa.import_submitted_applications(nav, layout, conn, reimport=True, limit=1)
         assert again[0].folder == first.folder
+
+
+def test_one_failed_download_does_not_stop_the_rest(tmp_path, monkeypatch) -> None:
+    layout = paths.DataLayout(tmp_path / "data").ensure()
+    answers = iter([(500, {}, b"")])
+    html = b"<main><h2>Employment</h2><p>Town Hospital</p></main>"
+    ok = (200, {"content-type": "text/html"}, html)
+    monkeypatch.setattr(pa, "_fetch", lambda page, url: next(answers, ok))
+    said: list[str] = []
+    with offline_page(FakeTrac()) as page, db.open_db(layout.db_path) as conn:
+        nav = Navigator(page, pause=no_pause, cookie_wait_ms=0)
+        imported = pa.import_submitted_applications(nav, layout, conn, progress=said.append)
+        assert [i.application_id for i in imported] == ["100000003"]
+        assert any("try next time" in line for line in said)
+        md = layout.root / imported[0].folder / pa.COPY_DIR / "application.md"
+        assert "Town Hospital" in md.read_text("utf-8")
+        # The failed one is picked up by the next run.
+        again = pa.import_submitted_applications(nav, layout, conn)
+        assert [i.application_id for i in again] == ["100000001"]
+
+
+def test_submission_date() -> None:
+    page = fixture_html("trac/application_summary_submitted.html")
+    assert pa.submission_date(page) == "2026-10-17"
+    assert pa.submission_date(NEVER_SUBMITTED) is None

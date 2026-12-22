@@ -597,8 +597,9 @@ def record_import(conn: sqlite3.Connection, imported: Any) -> None:
         )
 
 
-def imported_application_ids(conn: sqlite3.Connection) -> set[str]:
-    return {r[0] for r in conn.execute("SELECT application_id FROM trac_imports")}
+def all_imports(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Every application looked at. An empty archive_dir means it was never submitted."""
+    return list(conn.execute("SELECT application_id, archive_dir FROM trac_imports"))
 
 
 def import_folder(conn: sqlite3.Connection, application_id: str) -> str | None:
@@ -610,7 +611,10 @@ def import_folder(conn: sqlite3.Connection, application_id: str) -> str | None:
 
 def recent_imports(conn: sqlite3.Connection, limit: int | None = None) -> list[sqlite3.Row]:
     """Imported applications, newest first (Trac application IDs increase over time)."""
-    sql = "SELECT * FROM trac_imports ORDER BY CAST(application_id AS INTEGER) DESC"
+    sql = (
+        "SELECT * FROM trac_imports WHERE archive_dir != ''"
+        " ORDER BY CAST(application_id AS INTEGER) DESC"
+    )
     if limit is not None:
         sql += f" LIMIT {int(limit)}"
     return list(conn.execute(sql))

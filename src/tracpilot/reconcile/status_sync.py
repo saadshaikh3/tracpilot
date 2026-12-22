@@ -22,7 +22,7 @@ _SPACE = re.compile(r"\s+")
 TRAC_STATUS_MAP: dict[str, AppStatus | None] = {
     "draft": None,  # started on Trac but not submitted: not an application yet
     "submitted": AppStatus.SUBMITTED,
-    "deadline passed": AppStatus.UNDER_REVIEW,  # submitted; the vacancy has closed
+    "deadline passed": None,  # a draft whose vacancy closed: never submitted (2026-12-22)
     "shortlisted": AppStatus.SHORTLISTED,
     "interview": AppStatus.INTERVIEW,
     "unsuccessful": AppStatus.REJECTED,
