@@ -237,3 +237,12 @@ def test_status_shows_pending_profile_changes(tmp_path, monkeypatch) -> None:
     result = runner.invoke(app, ["status"])
     assert result.exit_code == 0, result.output
     assert "1 details from newer applications" in result.output
+
+
+def test_setup_accepts_a_quoted_data_folder(tmp_path, isolated_home) -> None:
+    from tracpilot import paths
+
+    target = tmp_path / "my data"
+    result = runner.invoke(app, ["setup", "--only", "data"], input=f'"{target}"\n')
+    assert result.exit_code == 0, result.output
+    assert paths.read_data_dir() == target.resolve()

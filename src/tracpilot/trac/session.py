@@ -410,6 +410,94 @@ def login_error_text(html: str) -> str | None:
     return text or None
 
 
+class LoginState(StrEnum):
+    SIGNED_IN = "signed_in"
+    CODE_NEEDED = "code_needed"
+    REJECTED = "rejected"  # the sign-in form is showing an error
+    BLOCKED = "blocked"
+    FORM = "form"  # the sign-in form, no error (yet)
+    OTHER = "other"  # between pages, or a page TracPilot doesn't know
+
+
+def login_state(page: Page) -> LoginState:
+    try:
+        html = page.content()
+        if signed_in(html):
+            return LoginState.SIGNED_IN
+        if _soup(html).select_one(sel.LOGIN.otp_form) is not None:
+            return LoginState.CODE_NEEDED
+        if login_error_text(html):
+            return LoginState.REJECTED
+        if classify(page) is not None:
+            return LoginState.BLOCKED
+        return LoginState.FORM if has_login_form(html) else LoginState.OTHER
+    except Exception:  # the page is navigating (or was closed)
+        return LoginState.OTHER
+
+
+def wait_for_login_result(page: Page, timeout_seconds: float = 30.0) -> LoginState:
+    """Wait for Trac to answer the sign-in form.
+
+    Trac answers in the background and then changes the page, so the page's load state says
+    nothing about whether the answer has arrived.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        state = login_state(page)
+        if state not in (LoginState.FORM, LoginState.OTHER) or time.monotonic() >= deadline:
+            return state
+        if page.is_closed():
+            return state
+        page.wait_for_timeout(250)
+
+
+def wait_for_code(nav: Navigator, poll_seconds: float = 1.0) -> None:
+    """Hold the window open while the applicant enters Trac's one time passcode.
+
+    TracPilot only watches: it never reads, asks for or types the code. A mistyped code
+    leaves the form up, so the applicant can simply try again. Raises if they don't finish.
+    """
+    page = nav.page
+    emit = nav.on_event or (lambda _e: None)
+    emit(SessionEvent.SECURITY_CHECK_SHOWN)
+    state = LoginState.CODE_NEEDED
+    if nav.wait_seconds > 0:
+        minutes = max(1, round(nav.wait_seconds / 60))
+        if nav.notify:
+            nav.notify(
+                "Trac has emailed you a one time passcode. Type it in the TracPilot browser "
+                f"window and press Sign in. Waiting up to {minutes} minutes."
+            )
+        deadline = time.monotonic() + nav.wait_seconds
+        form_seen = 0
+        while time.monotonic() < deadline and not page.is_closed():
+            page.wait_for_timeout(int(poll_seconds * 1000))
+            state = login_state(page)
+            if state is LoginState.SIGNED_IN:
+                emit(SessionEvent.SECURITY_CHECK_CLEARED)
+                return
+            # Back at the email and password form for a few polls: the code ran out.
+            form_seen = form_seen + 1 if state in (LoginState.FORM, LoginState.REJECTED) else 0
+            if form_seen >= 3:
+                emit(SessionEvent.LOGIN_FAILED)
+                raise LoginFailed(
+                    "Trac went back to its sign-in page, so the passcode was probably too old "
+                    "or entered wrongly too many times. Run the command again for a new one."
+                )
+        if page.is_closed():
+            emit(SessionEvent.LOGIN_FAILED)
+            raise LoginFailed(
+                "The browser window was closed before the passcode was entered. "
+                "Run the command again for a new one."
+            )
+    emit(SessionEvent.SECURITY_CHECK_TIMEOUT)
+    if state is LoginState.OTHER:
+        raise site_changed(page, "login", "Trac showed an unknown page after the passcode.")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = save_evidence(page, paths.log_dir() / "blocks" / stamp, BlockKind.MFA.value)
+    raise BlockDetected(BlockKind.MFA, page.url, folder)
+
+
 def ensure_logged_in(
     nav: Navigator,
     credentials: Callable[[], tuple[str | None, str | None]] | None = None,
@@ -418,7 +506,8 @@ def ensure_logged_in(
 
     The saved session is reused when Trac still accepts it. Otherwise the email and
     password are read from the keychain at this moment and typed into Trac's sign-in form;
-    they are never written anywhere else. Wrong credentials stop the run (no retry).
+    they are never written anywhere else. If Trac then asks for its one time passcode, a
+    visible run waits for the applicant to type it. Wrong credentials stop the run (no retry).
     """
     page = nav.page
     emit = nav.on_event or (lambda _e: None)
@@ -443,6 +532,8 @@ def ensure_logged_in(
     form.get_by_label(sel.LOGIN.password_label, exact=True).fill(password)
     nav.pause()
     form.get_by_role("button", name=sel.LOGIN.submit_button_name).click()
+    if wait_for_login_result(page) is LoginState.CODE_NEEDED:
+        wait_for_code(nav)
     nav.settle()
 
     html = page.content()

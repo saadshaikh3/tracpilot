@@ -78,7 +78,7 @@ UNUSUAL_ACTIVITY_TEXT_MARKERS = (
 )
 
 # Fields masked in every screenshot TracPilot saves.
-MASK_CSS = ("input[type='password']",)
+MASK_CSS = ("input[type='password']", "input[autocomplete='one-time-code']")
 MASK_LABEL_PATTERN = re.compile(r"national\s+insurance|\bNI\s+number\b", re.IGNORECASE)
 
 
@@ -110,6 +110,9 @@ class LoginSelectors:
     submit_button_name: str = "Sign in"
     error_box: str = ".full_validation.alert-danger"  # within the form
     field_error: str = ".invalid-feedback:not(.hide)"  # within the form
+    # One time passcode, emailed by Trac after the password (discovered 2026-12-22). Trac
+    # swaps this form in for the sign-in form without loading a new page.
+    otp_form: str = "#FrmOTP"
     # Present on every page once signed in (account menu > Sign out).
     signed_in_marker: str = "a[href^='/sign-out']"
     dashboard_url: str = BASE_URL + "/dashboard"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -115,3 +116,77 @@ def test_unrecognised_page_is_reported_as_site_change(isolated_home: Path) -> No
     with offline_page(handler) as page, pytest.raises(session.SiteChanged) as exc:
         session.ensure_logged_in(_nav(page, []), lambda: (EMAIL, PASSWORD))
     assert "site-changes" in str(exc.value)
+
+
+# --------------------------------------------------------------------------- one time passcode
+
+# The form's ids and wording are Trac's (seen 2026-12-22).
+OTP_FORM = (
+    '<form id="FrmOTP"><p>We have sent a one time passcode to you at your registered address.'
+    '</p><label for="FrmOTP.otp">One time passcode</label>'
+    '<input id="FrmOTP.otp" autocomplete="one-time-code" type="text"></form>'
+)
+SIGNED_IN = '<main><a href="/sign-out">Sign out</a></main>'
+
+
+def _ajax_trac(*steps: tuple[int, str]):
+    """Like the real site: submitting changes the page in place, after a delay.
+
+    Each step is (milliseconds after submitting, new content of the sign-in box).
+    """
+    script = f"""<script>
+    document.getElementById("FrmCoreLogin-CandidateSignIn").addEventListener("submit", (e) => {{
+      e.preventDefault();
+      const box = e.target.parentElement;
+      for (const [ms, html] of {json.dumps(steps)}) setTimeout(() => box.innerHTML = html, ms);
+    }});</script>"""
+    page = LOGIN_PAGE.replace("</body>", script.replace("</main>", "<\\/main>") + "</body>")
+    assert script[:8] in page
+
+    def handler(request):
+        return (200, page) if request.url.startswith("https://apps.trac.jobs/") else None
+
+    return handler
+
+
+def test_waits_for_applicant_to_enter_passcode(isolated_home: Path) -> None:
+    events: list[SessionEvent] = []
+    notes: list[str] = []
+    with offline_page(_ajax_trac((800, OTP_FORM), (2500, SIGNED_IN))) as page:
+        nav = Navigator(
+            page,
+            pause=no_pause,
+            on_event=events.append,
+            notify=notes.append,
+            wait_seconds=60,
+            cookie_wait_ms=0,
+        )
+        assert session.ensure_logged_in(nav, lambda: (EMAIL, PASSWORD)) is True
+    assert "one time passcode" in notes[0]
+    assert events == [
+        SessionEvent.LOGIN_EXPIRED,
+        SessionEvent.SECURITY_CHECK_SHOWN,
+        SessionEvent.SECURITY_CHECK_CLEARED,
+        SessionEvent.LOGGED_IN,
+    ]
+
+
+def test_passcode_not_entered_ends_as_blocked(isolated_home: Path) -> None:
+    for wait in (0, 1.5):  # hidden run: no wait; visible run: the applicant is away
+        with (
+            offline_page(_ajax_trac((300, OTP_FORM))) as page,
+            pytest.raises(session.BlockDetected) as exc,
+        ):
+            nav = Navigator(page, pause=no_pause, wait_seconds=wait, cookie_wait_ms=0)
+            session.ensure_logged_in(nav, lambda: (EMAIL, PASSWORD))
+        assert exc.value.kind is session.BlockKind.MFA
+
+
+def test_expired_passcode_is_not_called_a_wrong_password(isolated_home: Path) -> None:
+    form = '<form id="FrmCoreLogin-CandidateSignIn"></form>'
+    with (
+        offline_page(_ajax_trac((300, OTP_FORM), (2000, form))) as page,
+        pytest.raises(LoginFailed, match="passcode"),
+    ):
+        nav = Navigator(page, pause=no_pause, wait_seconds=60, cookie_wait_ms=0)
+        session.ensure_logged_in(nav, lambda: (EMAIL, PASSWORD))

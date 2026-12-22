@@ -87,8 +87,8 @@ this computer.
 and includes a declaration that its content is true, so you are responsible for checking
 each one before you approve it.
 
-[dim]This version covers the data folder and Trac account steps. The CV, Claude access,
-filters, notifications and schedule steps are added in later phases.[/]"""
+[dim]This version covers the data folder, Claude access, Trac account and profile steps.
+Filters, notifications and schedule steps are added in later phases.[/]"""
 
 
 class SetupStep(StrEnum):
@@ -104,7 +104,7 @@ def _step_data(data_dir: Path | None, yes: bool) -> None:
     if data_dir is None:
         default = current or paths.default_data_dir()
         answer = Prompt.ask("Where should TracPilot keep your data?", default=str(default))
-        data_dir = Path(answer)
+        data_dir = Path(answer.strip().strip("\"'"))  # pasted Windows paths are often quoted
     layout = paths.DataLayout(data_dir.expanduser().resolve())
 
     reusing = layout.looks_like_existing_data()
@@ -164,7 +164,8 @@ def _step_trac() -> None:
         raise typer.Exit(1) from None
     console.print("[green]Stored in the keychain.[/] It is never written to any file.")
     console.print(
-        "Run [bold]tracpilot login[/] to check that TracPilot can sign in to Trac with it."
+        "When TracPilot signs in, Trac may email you a one time passcode. Type it in the "
+        "browser window that opens; TracPilot waits for you."
     )
 
 
@@ -461,6 +462,7 @@ def _step_profile(documents: Path | None) -> None:
                 err.print(f"[red]{documents} doesn't exist.[/]")
                 documents = None
 
+        import_failed = False
         if chosen.past_applications:
             if not _has_trac_credentials():
                 err.print(
@@ -471,13 +473,17 @@ def _step_profile(documents: Path | None) -> None:
                 try:
                     _import_from_trac(settings, layout)
                 except TracUnavailable as exc:
+                    import_failed = True
                     err.print(f"[red]Couldn't download your applications:[/] {exc}")
 
         with db.open_db(layout.db_path) as conn:
             found = sources.gather(layout, conn, settings)
             if not found:
                 err.print(
-                    "[red]No sources to build your profile from yet.[/] Add a CV or "
+                    "Your other settings are saved. To try again, run "
+                    "`tracpilot setup --only profile`."
+                    if import_failed
+                    else "[red]No sources to build your profile from yet.[/] Add a CV or "
                     "documents, or save your Trac login and try again."
                 )
                 raise typer.Exit(1)
