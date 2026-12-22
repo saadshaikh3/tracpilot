@@ -46,3 +46,8 @@ def test_parse_trac_date() -> None:
     assert status_sync.parse_trac_date("23-Nov-2026") == "2026-11-23"
     assert status_sync.parse_trac_date("14-Dec-2026 00:00") == "2026-12-14T00:00"
     assert status_sync.parse_trac_date("soon") is None
+
+
+def test_september_is_written_with_four_letters() -> None:
+    assert status_sync.parse_trac_date("21-Sept-2026") == "2026-09-21"
+    assert status_sync.parse_trac_date("28-Sept-2026 16:32") == "2026-09-28T16:32"

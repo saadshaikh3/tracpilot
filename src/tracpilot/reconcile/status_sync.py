@@ -64,8 +64,11 @@ def _text(el) -> str:
 
 
 def parse_trac_date(text: str) -> str | None:
-    """'14-Dec-2026 00:00' -> '2026-12-14T00:00'; '23-Nov-2026' -> '2026-11-23'."""
-    text = text.strip()
+    """'14-Dec-2026 00:00' -> '2026-12-14T00:00'; '23-Nov-2026' -> '2026-11-23'.
+
+    Trac shortens months the British way, so September is "Sept".
+    """
+    text = re.sub(r"-([A-Za-z]{3})[A-Za-z]*-", r"-\1-", text.strip())
     for fmt, out in (("%d-%b-%Y %H:%M", "%Y-%m-%dT%H:%M"), ("%d-%b-%Y", "%Y-%m-%d")):
         try:
             return datetime.strptime(text, fmt).strftime(out)

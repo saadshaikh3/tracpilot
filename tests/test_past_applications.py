@@ -235,3 +235,15 @@ def test_fetch_downloads_through_the_browser() -> None:
             browser.close()
     finally:
         server.shutdown()
+
+
+def test_submission_in_september(tmp_path) -> None:
+    html = "<main><dl><dt>Submission date</dt><dd>21-Sept-2026</dd></dl></main>"
+    assert pa.submission_date(html) == "2026-09-21"
+    # A copy saved before "Sept" was understood gets its date from the saved page.
+    layout = paths.DataLayout(tmp_path / "data").ensure()
+    copy = layout.applications / "x" / "trac_copy"
+    copy.mkdir(parents=True)
+    (copy / "meta.json").write_text('{"submission_date": null}', encoding="utf-8")
+    (copy / "summary.html").write_text(html, encoding="utf-8")
+    assert pa.read_meta(layout, "applications/x")["submission_date"] == "2026-09-21"

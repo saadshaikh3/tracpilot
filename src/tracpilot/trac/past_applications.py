@@ -15,7 +15,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
@@ -23,7 +23,11 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from tracpilot import paths
-from tracpilot.reconcile.status_sync import TracApplication, parse_application_list
+from tracpilot.reconcile.status_sync import (
+    TracApplication,
+    parse_application_list,
+    parse_trac_date,
+)
 from tracpilot.storage.archive import application_folder_name, safe_filename
 from tracpilot.trac.selectors import APPLICATION_PAGE, BASE_URL, MY_APPLICATIONS
 
@@ -240,7 +244,7 @@ def submission_date(summary_html: str) -> str | None:
     soup = BeautifulSoup(summary_html, "html.parser")
     text = " ".join((soup.select_one(APPLICATION_PAGE.content) or soup).get_text(" ").split())
     match = re.search(APPLICATION_PAGE.submission_date_pattern, text)
-    return datetime.strptime(match.group(1), "%d-%b-%Y").date().isoformat() if match else None
+    return parse_trac_date(match.group(1)) if match else None
 
 
 def _summary_text(html: str) -> str:
@@ -356,6 +360,7 @@ def _fetch(nav: Navigator, url: str) -> tuple[int, dict[str, str], bytes]:
     from playwright.sync_api import Error as BrowserError
 
     page = nav.page
+    start = page.url
     downloads: list = []
     page.on("download", downloads.append)
     try:
@@ -379,8 +384,54 @@ def _fetch(nav: Navigator, url: str) -> tuple[int, dict[str, str], bytes]:
     finally:
         page.remove_listener("download", downloads.append)
     status = response.status if response else 0
+    kind = (response.headers.get("content-type") or "").lower() if response else ""
+    if 200 <= status < 300 and kind and "html" not in kind:
+        return _save_shown_file(page, start, url, kind)
     nav.settle(status, paused=True)  # a security check waits for the applicant, or raises
     return status, {"content-type": "text/html"}, page.content().encode()
+
+
+def _save_shown_file(page, start: str, url: str, kind: str) -> tuple[int, dict[str, str], bytes]:
+    """Download a file the browser displayed (a visible window opens PDFs in its viewer)."""
+    page.goto(start, wait_until="load")
+    with page.expect_download(timeout=60_000) as waiting:
+        page.evaluate(
+            """url => { const a = document.createElement('a'); a.href = url; a.download = '';
+                document.body.append(a); a.click(); a.remove(); }""",
+            url,
+        )
+    download = waiting.value
+    body = Path(download.path()).read_bytes()
+    name = safe_filename(download.suggested_filename)
+    download.delete()
+    headers = {"content-type": kind, "content-disposition": f'attachment; filename="{name}"'}
+    return 200, headers, body
+
+
+def save_document(nav: Navigator, url: str, target: Path, index: int) -> str | None:
+    """Download one document into ``target``. Returns its file name, or None if it failed."""
+    from tracpilot.trac.session import BlockDetected
+
+    nav.pause()
+    try:
+        status, headers, body = _fetch(nav, url)
+    except BlockDetected:
+        raise
+    except Exception:  # a broken link shouldn't stop the rest
+        return None
+    if not 200 <= status < 300 or not body or len(body) > MAX_DOCUMENT_BYTES:
+        return None
+    if "text/html" in (headers.get("content-type") or "").lower():
+        return None  # a page, not a document
+    name = _filename_from(headers.get("content-disposition"), url, index)
+    target.mkdir(parents=True, exist_ok=True)
+    path = target / name
+    n = 2
+    while path.exists() and path.read_bytes() != body:
+        path = target / f"{Path(name).stem}-{n}{Path(name).suffix}"
+        n += 1
+    path.write_bytes(body)
+    return path.name
 
 
 def _download_documents(nav: Navigator, pages: list[tuple[str, str]], target: Path) -> list[str]:
@@ -391,27 +442,9 @@ def _download_documents(nav: Navigator, pages: list[tuple[str, str]], target: Pa
                 links.append(link)
     saved: list[str] = []
     for index, link in enumerate(links[:MAX_DOCUMENTS], 1):
-        nav.pause()
-        try:
-            status, headers, body = _fetch(nav, link.url)
-        except Exception:  # a broken link shouldn't stop the import
-            continue
-        if not 200 <= status < 300:
-            continue
-        if "text/html" in (headers.get("content-type") or "").lower():
-            continue  # a page, not a document
-        if not body or len(body) > MAX_DOCUMENT_BYTES:
-            continue
-        name = _filename_from(headers.get("content-disposition"), link.url, index)
-        target.mkdir(parents=True, exist_ok=True)
-        path = target / name
-        n = 2
-        while path.exists() and path.read_bytes() != body:
-            path = target / f"{Path(name).stem}-{n}{Path(name).suffix}"
-            n += 1
-        path.write_bytes(body)
-        if path.name not in saved:
-            saved.append(path.name)
+        name = save_document(nav, link.url, target, index)
+        if name and name not in saved:
+            saved.append(name)
     return saved
 
 
@@ -425,7 +458,12 @@ def read_meta(layout: DataLayout, archive_dir: str) -> dict | None:
         return None
     meta = json.loads(path.read_text(encoding="utf-8"))
     # Copies from before 2026-12-22 have no submission date and no form: import them again.
-    return meta if "submission_date" in meta else None
+    if "submission_date" not in meta:
+        return None
+    summary = path.with_name("summary.html")
+    if meta["submission_date"] is None and summary.exists():
+        meta["submission_date"] = submission_date(summary.read_text(encoding="utf-8"))
+    return meta
 
 
 def import_submitted_applications(

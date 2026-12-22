@@ -20,8 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tracpilot.trac import saved_login, session
 from tracpilot.trac import selectors as sel
-from tracpilot.trac import session
 
 if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext, Frame, Page
@@ -118,6 +118,7 @@ def run_capture(out_dir: Path, start_url: str = sel.BASE_URL) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     cap = CaptureSession(out_dir)
     with session.open_context(headed=True) as context:
+        saved_login.restore(context)  # so no new passcode is needed
         cap.watch(context)
         page = session.first_page(context)
         page.goto(start_url, wait_until="domcontentloaded")

@@ -167,3 +167,11 @@ def _tiny_pdf(lines: list[str]) -> bytes:
         f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     )
     return out
+
+
+def test_a_name_split_over_two_form_fields_is_found() -> None:
+    form = "Referee's first name(s)\nSam Lee\nReferee's surname\nExample\nJob title"
+    profile = m.ApplicantProfile(referees=[m.Referee(name="Dr Sam Lee Example")])
+    assert cv_import.unverified_facts(profile, form) == []
+    profile.referees[0].name = "Dr Sam Lee Other"
+    assert [u.path for u in cv_import.unverified_facts(profile, form)] == ["referees[0].name"]

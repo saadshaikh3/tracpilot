@@ -888,6 +888,56 @@ def search(
         console.print(f"Saved: {new} new job(s) added to your queue.")
 
 
+@app.command("dev-read-job", hidden=True)
+def dev_read_job(
+    vacancy: str = typer.Argument(..., help="Vacancy number, or the advert's address."),
+) -> None:
+    """Developer tool: read one advert, its documents and its start questions. Changes nothing
+    on Trac."""
+    from tracpilot import db
+    from tracpilot.profile import answers
+    from tracpilot.profile.models import load_profile
+    from tracpilot.trac import job_page, start_questions
+    from tracpilot.trac.search import vacancy_id_from_url
+    from tracpilot.trac.selectors import ADVERT_URL_TEMPLATE
+
+    vacancy_id = vacancy if vacancy.isdigit() else vacancy_id_from_url(vacancy)
+    if vacancy_id is None:
+        err.print("[red]Give the vacancy number or the advert's address.[/]")
+        raise typer.Exit(2)
+    layout = paths.require_layout()
+    settings = load_settings(layout.settings_file)
+    url = ADVERT_URL_TEMPLATE.format(vacancy_id=vacancy_id)
+    try:
+        with (
+            _signed_in_trac(settings, "read a job") as nav,
+            db.open_db(layout.db_path) as conn,
+        ):
+            advert, folder, failed = job_page.fetch_job(nav, layout, conn, url)
+            nav.goto(url)
+            form = start_questions.read_start_form(nav.page.content())
+    except (TracUnavailable, job_page.NotAnAdvert) as exc:
+        err.print(f"[red]Couldn't read the job:[/] {exc}")
+        raise typer.Exit(1) from None
+    essential = sum(c.essential for c in advert.criteria)
+    console.print(f"[bold]{advert.title}[/], {advert.employer}")
+    console.print(
+        f"{essential} essential and {len(advert.criteria) - essential} desirable criteria; "
+        f"{len(advert.documents) - len(failed)} of {len(advert.documents)} documents downloaded."
+    )
+    profile = load_profile(layout.profile_json)
+    if form.fields and profile:
+        found = start_questions.answer(
+            form, profile, answers.load(layout.answers_json), privacy_accepted=False
+        )
+        console.print(f"Start questions: {len(found.values)} answered from the profile.")
+        for item in found.questions:
+            console.print(f"  To ask: {item.label}")
+    elif not form.fields:
+        console.print("No start questions shown (closed, or already started on Trac).")
+    console.print(f"Saved in {folder}")
+
+
 @app.command("dev-capture", hidden=True)
 def dev_capture(
     out: Path | None = typer.Option(None, "--out", help="Folder for the captured pages."),

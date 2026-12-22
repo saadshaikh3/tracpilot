@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from tracpilot.paths import DataLayout
 
 SourceKind = Literal["trac_application", "cv", "document"]
-MAX_SOURCE_CHARS = 60_000
+MAX_SOURCE_CHARS = 100_000  # the longest real application so far has 79,000
 MAX_TOTAL_CHARS = 400_000
 _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2})_")
 

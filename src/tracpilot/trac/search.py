@@ -104,7 +104,7 @@ def _text(el, caption: str | None = None) -> str | None:
 
 
 def vacancy_id_from_url(url: str) -> str | None:
-    match = sel.VACANCY_ID_IN_URL.search(url)
+    match = sel.VACANCY_ID_IN_URL.search(url) or re.search(r"/job-advert/(\d+)", url)
     return match.group(1) if match else None
 
 

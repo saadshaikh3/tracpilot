@@ -186,6 +186,9 @@ class Unverified:
     value: str
 
 
+_TITLES = {"dr", "mr", "mrs", "ms", "miss", "mx", "prof", "professor", "sir"}
+
+
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9@+]+", " ", text.lower()).strip()
 
@@ -212,6 +215,13 @@ def unverified_facts(profile: ApplicantProfile, cv_text: str) -> list[Unverified
         if value and _digits(value) and _digits(value) not in digits:
             out.append(Unverified(path, value))
 
+    def name_check(path: str, value: str | None) -> None:
+        # Forms ask for first name and surname separately, so allow a few words in between.
+        words = [w for w in _norm(value or "").split() if w not in _TITLES]
+        pattern = r"(?: \S+){0,6}? ".join(map(re.escape, words))
+        if words and not re.search(rf" {pattern} ", haystack):
+            out.append(Unverified(path, value))
+
     p = profile.personal
     text_check("personal.first_name", p.first_name)
     text_check("personal.last_name", p.last_name)
@@ -227,7 +237,7 @@ def unverified_facts(profile: ApplicantProfile, cv_text: str) -> list[Unverified
         text_check(f"education[{i}].institution", edu.institution)
         text_check(f"education[{i}].qualification", edu.qualification)
     for i, ref in enumerate(profile.referees):
-        text_check(f"referees[{i}].name", ref.name)
+        name_check(f"referees[{i}].name", ref.name)
         text_check(f"referees[{i}].email", ref.email)
         number_check(f"referees[{i}].phone", ref.phone)
     return out

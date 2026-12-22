@@ -187,3 +187,20 @@ def test_equal_opportunities_are_opt_in() -> None:
     assert profile.equal_opportunities == [
         m.EqualOpportunityAnswer(question="Gender", answer="Female")
     ]
+
+
+def test_a_sentence_is_not_a_registration_number() -> None:
+    reg = m.Registration(body="Other Council")
+    asker = ScriptedAsker("Previous question: yes. For this one: skip", "ab-123")
+    review._ask_and_set(asker, reg, "number")
+    assert reg.number == "ab-123"
+    assert any("registration number" in line for line in asker.said)
+
+
+def test_typing_skip_skips() -> None:
+    profile = m.ApplicantProfile(registrations=[m.Registration(body="Other Council")])
+    review._ask_and_set(ScriptedAsker("Skip"), profile.registrations[0], "number")
+    gap = m.MissingItem(path="gaps[2021-04..2021-09]", question="What were you doing?")
+    review._answer(ScriptedAsker("skip"), profile, gap)
+    assert profile.registrations[0].number is None
+    assert profile.gaps == []

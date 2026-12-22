@@ -272,7 +272,7 @@ def section_rows(
     profile: m.ApplicantProfile, name: str, flagged: set[str]
 ) -> list[tuple[str, str]]:
     value = getattr(profile, name)
-    mark = " [yellow][!] not found in your CV - please check[/]"
+    mark = " [yellow][!] not found in your sources - please check[/]"
     rows: list[tuple[str, str]] = []
     if isinstance(value, BaseModel):
         for field_name in type(value).model_fields:
@@ -300,7 +300,7 @@ def review_profile(
         if rows:
             asker.table(title, rows)
         else:
-            asker.say(f"[bold]{title}[/]: nothing found in your CV.")
+            asker.say(f"[bold]{title}[/]: nothing found in your sources.")
         if not asker.confirm(f"Is '{title}' right?", default=not any("[!]" in v for _, v in rows)):
             ask_field(asker, profile, name)
     return profile
@@ -339,7 +339,7 @@ def _answer(asker: Asker, profile: m.ApplicantProfile, item: m.MissingItem) -> N
     if path.startswith("gaps["):
         start, end = path[5:-1].split("..")
         explanation = asker.text("What were you doing then?", "")
-        if explanation.strip():
+        if not _skipped(explanation):
             profile.gaps = [
                 *profile.gaps,
                 m.EmploymentGap(start=start, end=end, explanation=explanation.strip()),
@@ -369,6 +369,13 @@ def _answer(asker: Asker, profile: m.ApplicantProfile, item: m.MissingItem) -> N
     _ask_and_set(asker, getattr(profile, section), field_name)
 
 
+_NUMBER = re.compile(r"^(?=.*\d)[A-Za-z0-9/. -]{1,25}$")
+
+
+def _skipped(answer: str) -> bool:
+    return answer.strip().lower().rstrip(".") in {"", "skip", "-", "n/a", "na"}
+
+
 def _ask_and_set(asker: Asker, obj: BaseModel, field_name: str) -> None:
     kind, _ = _kind(type(obj).model_fields[field_name].annotation)
     label = label_for(field_name)
@@ -380,7 +387,12 @@ def _ask_and_set(asker: Asker, obj: BaseModel, field_name: str) -> None:
                 setattr(obj, field_name, None if answer == UNSURE else answer == "yes")
             else:
                 answer = asker.text(label, current or "")
-                if answer.strip():
+                if not _skipped(answer):
+                    if field_name == "number" and not _NUMBER.match(answer.strip()):
+                        raise ValueError(
+                            "That doesn't look like a registration number. Type only the "
+                            "number, or press Enter to skip."
+                        )
                     setattr(obj, field_name, answer.strip())
             return
         except (ValidationError, ValueError) as exc:

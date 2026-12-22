@@ -206,6 +206,7 @@ class StartApplicationSelectors:
     immigration_details: str = "#PreAppQuestions\\.Immigrationimmigrationdetails"
     prescreen_select: str = "select[id^='PreAppQuestions.PreScreeningquestion-']"
     current_employee_select: str = "select[id^='PreAppQuestions.Internalexternal']"
+    privacy_field: str = "AcceptPrivacyPolicy"
     privacy_checkbox: str = "#PreAppQuestions\\.AcceptPrivacyPolicy"
     continue_button: str = "#PreAppQuestions\\.Continue"
     # Shown instead of the form once a draft exists for the job.
@@ -213,6 +214,44 @@ class StartApplicationSelectors:
 
 
 START_APPLICATION = StartApplicationSelectors()
+
+
+# Every Trac form is made of these blocks (seen on the start questions, "Getting started",
+# the sign-in and the search forms).
+@dataclass(frozen=True)
+class FormSelectors:
+    content: str = "main, #main-content"
+    block_class: str = "form-widget-container"
+    label: str = ".form-label, .col-form-label"
+    required_mark: str = ".required-suffix"
+    help: str = ".form-help, .form-text, .help-text"
+
+
+FORM = FormSelectors()
+
+
+@dataclass(frozen=True)
+class AdvertSelectors:
+    # apps.trac.jobs, then healthjobsuk.com. (Trac's logo is an h1 too.)
+    titles: tuple[str, ...] = (
+        "h1.app-vac-title",
+        "h2:not(.visually-hidden):not(.hj-box-heading):not(.employer-title)",
+    )
+    employer: str = ".employer-title"
+    person_spec_heading: str = "Person specification"
+    section_headings: tuple[str, ...] = (
+        "Job overview",
+        "Advert",
+        "Main duties of the job",
+        "Working for our organisation",
+        "Detailed job description and main responsibilities",
+        "Applicant requirements",
+        "Person specification",
+    )
+    document_link: str = "a[href*='/documents?']"
+
+
+ADVERT = AdvertSelectors()
 
 
 @dataclass(frozen=True)
@@ -252,7 +291,7 @@ class ApplicationPageSelectors:
     download_link: str = "a[href*='DownloadApp']"
     # The history gives this only for applications that were really submitted. A draft whose
     # vacancy closed is listed as "Deadline passed" and has no such line.
-    submission_date_pattern: str = r"Submission date:?\s*(\d{1,2}-[A-Za-z]{3}-\d{4})"
+    submission_date_pattern: str = r"Submission date:?\s*(\d{1,2}-[A-Za-z]{3,9}-\d{4})"
     # Links that look like documents attached to the application.
     document_href_pattern: str = (
         r"(\.(pdf|docx?|rtf|odt|txt|jpe?g|png)(\?|$))|download|attachment|document|/file"
