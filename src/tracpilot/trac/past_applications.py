@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
@@ -252,15 +253,13 @@ def _summary_text(html: str) -> str:
     return "\n\n".join([*lines, f"{found}{history}".strip()]).strip() + "\n"
 
 
-def _save_application_copy(nav: Navigator, url: str, copy_dir: Path) -> str:
-    """Fetch the submitted form, save it as application.<type> and return its text."""
+def _save_application_copy(
+    copy_dir: Path, url: str, headers: dict[str, str], body: bytes, status: int
+) -> str:
+    """Save the submitted form as application.<type> and return its text."""
     from tracpilot.profile.cv_import import read_document_text
     from tracpilot.trac.session import detect_block, has_login_form
 
-    nav.pause()
-    status, headers, body = _fetch(nav.page, url)
-    if not 200 <= status < 300 or not body:
-        raise DownloadFailed(f"Trac answered with status {status}")
     kind = (headers.get("content-type") or "").lower()
     if body.startswith(b"%PDF"):
         suffix = ".pdf"
@@ -299,6 +298,15 @@ def import_application(
             raise DownloadFailed("Trac didn't show the application summary page")
         return None
 
+    form = None
+    if link is not None:  # before creating the folder, so a failure leaves nothing behind
+        form_url = urljoin(page_url, link["href"])
+        nav.pause()
+        status, headers, body = _fetch(nav, form_url)
+        if not 200 <= status < 300 or not body:
+            raise DownloadFailed(f"Trac answered with status {status}")
+        form = (form_url, headers, body, status)
+
     folder = folder or layout.applications / application_folder_name(
         submitted_on or row.status_date, row.employer, row.title, row.job_ref or row.application_id
     )
@@ -306,8 +314,8 @@ def import_application(
     copy_dir.mkdir(parents=True, exist_ok=True)
     paths.atomic_write_text(copy_dir / "summary.html", summary_html)
     form_text = ""
-    if link is not None:
-        form_text = _save_application_copy(nav, urljoin(page_url, link["href"]), copy_dir)
+    if form is not None:
+        form_text = _save_application_copy(copy_dir, *form)
     paths.atomic_write_text(
         copy_dir / "application.md", _summary_text(summary_html) + "\n" + form_text
     )
@@ -340,10 +348,39 @@ def _filename_from(disposition: str | None, url: str, index: int) -> str:
     return safe_filename(tail or f"document-{index}", default=f"document-{index}")
 
 
-def _fetch(page, url: str) -> tuple[int, dict[str, str], bytes]:
-    """GET a file with the browser's Trac session cookies."""
-    response = page.context.request.get(url, timeout=60_000)
-    return response.status, dict(response.headers), response.body()
+def _fetch(nav: Navigator, url: str) -> tuple[int, dict[str, str], bytes]:
+    """Open a link in the browser window and return the file (or page) it leads to.
+
+    It has to be the browser: Trac refuses requests made outside it (403, 2026-12-22).
+    """
+    from playwright.sync_api import Error as BrowserError
+
+    page = nav.page
+    downloads: list = []
+    page.on("download", downloads.append)
+    try:
+        try:
+            response = page.goto(url, wait_until="load", referer=page.url, timeout=60_000)
+        except BrowserError as exc:
+            # How the browser reports that the link is a file rather than a page.
+            if "Download is starting" not in str(exc) and "ERR_ABORTED" not in str(exc):
+                raise
+            deadline = time.monotonic() + 10
+            while not downloads and time.monotonic() < deadline:
+                page.wait_for_timeout(100)
+            if not downloads:
+                raise
+            download = downloads[0]
+            path = download.path()  # waits until it has finished; raises if it failed
+            body = Path(path).read_bytes()
+            download.delete()
+            name = safe_filename(download.suggested_filename)
+            return 200, {"content-disposition": f'attachment; filename="{name}"'}, body
+    finally:
+        page.remove_listener("download", downloads.append)
+    status = response.status if response else 0
+    nav.settle(status, paused=True)  # a security check waits for the applicant, or raises
+    return status, {"content-type": "text/html"}, page.content().encode()
 
 
 def _download_documents(nav: Navigator, pages: list[tuple[str, str]], target: Path) -> list[str]:
@@ -356,7 +393,7 @@ def _download_documents(nav: Navigator, pages: list[tuple[str, str]], target: Pa
     for index, link in enumerate(links[:MAX_DOCUMENTS], 1):
         nav.pause()
         try:
-            status, headers, body = _fetch(nav.page, link.url)
+            status, headers, body = _fetch(nav, link.url)
         except Exception:  # a broken link shouldn't stop the import
             continue
         if not 200 <= status < 300:

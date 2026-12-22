@@ -167,6 +167,7 @@ def test_one_failed_download_does_not_stop_the_rest(tmp_path, monkeypatch) -> No
         imported = pa.import_submitted_applications(nav, layout, conn, progress=said.append)
         assert [i.application_id for i in imported] == ["100000003"]
         assert any("try next time" in line for line in said)
+        assert len(list(layout.applications.iterdir())) == 1  # nothing left by the failed one
         md = layout.root / imported[0].folder / pa.COPY_DIR / "application.md"
         assert "Town Hospital" in md.read_text("utf-8")
         # The failed one is picked up by the next run.
@@ -178,3 +179,59 @@ def test_submission_date() -> None:
     page = fixture_html("trac/application_summary_submitted.html")
     assert pa.submission_date(page) == "2026-10-17"
     assert pa.submission_date(NEVER_SUBMITTED) is None
+
+
+def test_fetch_downloads_through_the_browser() -> None:
+    """A real local server and a real download, with checks like Trac's."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from playwright.sync_api import sync_playwright
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            browser = (
+                "text/html" in self.headers.get("Accept", "")
+                and self.headers.get("Sec-Fetch-Mode") == "navigate"
+            )
+            signed_in = "prs=abc" in self.headers.get("Cookie", "")
+            if "DownloadApp" in self.path and not (browser and signed_in):
+                self.send_response(403)
+                self.end_headers()
+                return
+            is_file = "DownloadApp" in self.path
+            body = b"%PDF-1.4 form" if is_file else b"<main><h1>Summary</h1></main>"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf" if is_file else "text/html")
+            if is_file:
+                self.send_header("Content-Disposition", 'attachment; filename="My form.pdf"')
+            else:
+                self.send_header("Set-Cookie", "prs=abc; path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
+            nav = Navigator(page, pause=no_pause, cookie_wait_ms=0)
+            nav.goto(f"{base}/application/1")
+            # Outside the browser window the server refuses, as Trac does.
+            assert page.context.request.get(f"{base}/application/1?DownloadApp=1").status == 403
+            for _ in range(2):  # twice in a row: listeners and page state are left clean
+                status, headers, body = pa._fetch(nav, f"{base}/application/1?DownloadApp=1")
+                assert (status, body) == (200, b"%PDF-1.4 form")
+                assert "My form.pdf" in headers["content-disposition"]
+            assert page.url == f"{base}/application/1"  # still on the summary page
+            status, headers, body = pa._fetch(nav, f"{base}/page")
+            assert status == 200 and b"Summary" in body and "html" in headers["content-type"]
+            browser.close()
+    finally:
+        server.shutdown()
