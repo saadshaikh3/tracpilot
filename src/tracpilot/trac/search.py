@@ -202,7 +202,9 @@ def _band_of(grade: str | None) -> str | None:
 
 def rejection_reason(job: JobSummary, fs: FilterSet) -> str | None:
     """Why the filter set's local rules exclude this job, or None if it passes."""
-    haystack = " ".join(filter(None, [job.title, job.employer, job.speciality])).casefold()
+    # "NHS Medical & Dental: ..." starts most doctors' grades and says nothing about the job.
+    grade = re.sub(r"medical\s*&\s*dental", "", job.grade or "", flags=re.IGNORECASE)
+    haystack = " ".join(filter(None, [job.title, job.employer, job.speciality, grade])).casefold()
     for word in fs.excluded_keywords:
         if word.casefold() in haystack:
             return f"excluded keyword '{word}'"

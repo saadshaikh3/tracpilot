@@ -12,6 +12,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -59,6 +60,16 @@ def read_document_text(path: Path) -> str | None:
     """Text of any supported document, or None (unsupported, unreadable or empty)."""
     if path.suffix.lower() not in SUPPORTED:
         return None
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return _document_text(path, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=128)
+def _document_text(path: Path, _changed: int, _size: int) -> str | None:
+    """Reading a long PDF takes seconds, so the text is kept while the file is unchanged."""
     try:
         return extract_text(path, min_chars=1)
     except CVReadError:

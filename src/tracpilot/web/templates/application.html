@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{{ item.title }}{% endblock %}
+{% block body %}
+<p><a href="/applications">All applications</a></p>
+<h1>{{ item.title }}</h1>
+<p>{{ item.trust }} <span class="tag {{ item.status.value }}">{{ item.status.value|status_text }}</span></p>
+<dl class="facts">
+{% for name, value in [("Applied", item.applied|when), ("Grade", item.band), ("Place", item.location), ("Closing date", item.closing|when), ("Statement", (item.words ~ " words") if item.words), ("Wording on Trac", item.status_raw), ("Interview", item.interview|when)] if value %}
+<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}
+</dl>
+<p>{% if item.advert_url %}<a href="{{ item.advert_url }}" target="_blank" rel="noreferrer">Open the advert</a>{% endif %}
+{% if item.vacancy_id %}<a href="/review/{{ item.vacancy_id }}">Open the draft</a>{% endif %}</p>
+{% if files %}<h2>Files</h2><ul>{% for name in files %}<li><a href="/application/{{ item.id }}/file/{{ loop.index0 }}" target="_blank">{{ name }}</a></li>{% endfor %}</ul>{% endif %}
+{% if item.is_sent %}
+<h2>Update the status</h2>
+<form method="post" action="/application/{{ item.id }}/outcome" class="row">
+<label>Status <select name="status">{% for s in outcomes %}<option value="{{ s.value }}"{% if s == item.status %} selected{% endif %}>{{ s.value|status_text }}</option>{% endfor %}</select></label>
+<button>Save</button></form>
+<p class="muted">What you enter here is kept, even if Trac says something else.</p>
+{% endif %}
+<h2>History</h2>
+<table><thead><tr><th>When recorded</th><th>Status</th><th>From</th></tr></thead><tbody>
+{% for h in history %}<tr><td class="nowrap">{{ h.changed_at|when }}</td><td>{{ h.new_status|status_text }}</td><td>{{ {"trac": "Trac", "manual": "You", "pipeline": "TracPilot"}[h.source] }}</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

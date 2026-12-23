@@ -112,6 +112,8 @@ def user_prompt(
     limit: FieldLimit | None,
     writing: WritingPreferences,
     playbook: str,
+    note: str = "",
+    not_again: list[str] | None = None,
 ) -> str:
     wishes = [f"Tone: {writing.tone}", f"Statement length: {length_rule(limit, writing)}"]
     if writing.always_mention:
@@ -138,6 +140,17 @@ def user_prompt(
             f"{playbook}\n</style_guidance>"
         )
     blocks.append("<preferences>\n" + "\n".join(wishes) + "\n</preferences>")
+    if not_again:
+        listed = "\n".join(f"- {q}" for q in not_again)
+        blocks.append(
+            f"<already_asked>\nThe applicant has dealt with these. Don't ask again.\n{listed}\n"
+            "</already_asked>"
+        )
+    if note:
+        blocks.append(
+            "<applicant_request>\nWhat the applicant wants changed in this version. A fact stated "
+            f"here comes from the applicant.\n{note}\n</applicant_request>"
+        )
     blocks.append("Write the application for this job. Return JSON only.")
     return "\n\n".join(blocks)
 

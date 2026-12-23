@@ -17,6 +17,11 @@ dependencies = [
     "anthropic>=2.23.0",
     "pypdf>=7.4.2",
     "python-docx>=1.2.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.9",
+    "tzdata>=2024.1 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -24,6 +29,7 @@ tracpilot = "tracpilot.cli:main"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.27",
     "pytest>=8.0",
     "ruff>=0.6",
 ]
@@ -52,3 +58,5 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 # Typer declares options through call defaults; that is the library's intended style.
 "src/tracpilot/cli.py" = ["B008"]
+# Fixtures imported from another test file look like redefinitions.
+"tests/test_web.py" = ["F811"]

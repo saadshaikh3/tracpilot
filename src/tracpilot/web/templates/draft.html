@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% macro answer_input(item, name, value="") %}
+{% if item and item.options and item.type == "checkbox" %}
+  {% for o in item.options %}<label class="choice"><input type="checkbox" name="{{ name }}" value="{{ o.label }}"{% if o.label in value.split(", ") %} checked{% endif %}> {{ o.label }}</label>{% endfor %}
+{% elif item and item.options %}
+  <select name="{{ name }}" id="{{ name }}"><option value="">Choose...</option>
+  {% for o in item.options %}<option{% if o.label == value %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+{% else %}
+  <textarea name="{{ name }}" id="{{ name }}" rows="2"{% if item and item.limit %} data-limit="{{ item.limit.value }}" data-kind="{{ item.limit.kind }}"{% endif %}>{{ value }}</textarea>
+  {% if item and item.limit %}<span class="counter" data-for="{{ name }}"></span>{% endif %}
+{% endif %}
+{% endmacro %}
+{% block title %}{{ draft.job_title }}{% endblock %}
+{% block body %}
+<p><a href="/review">All drafts</a></p>
+<h1>{{ draft.job_title }}</h1>
+<p>{{ draft.employer or "" }} <span class="tag {{ row.status }}">{{ row.status|status_text }}</span>
+<span class="{{ row.closing_date|closing_class }}">{{ row.closing_date|closing_text }}</span></p>
+
+{% if running == job.vacancy_id %}{% with vacancy_id = job.vacancy_id %}{% include "_progress.html" %}{% endwith %}{% endif %}
+{% if error %}<p class="notice bad" role="alert">The new version couldn't be written: {{ error }}</p>{% endif %}
+
+<div class="split">
+<section class="side" aria-label="About the job">
+  {% if files %}<p><strong>Documents:</strong>
+  {% for name in files %}<a href="/application/{{ app_id }}/file/{{ loop.index0 }}" target="_blank">{{ name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+  {% if draft.criteria_coverage %}
+  <h2>How the draft covers the person specification</h2>
+  <table class="coverage"><thead><tr><th>Criterion</th><th>Covered</th></tr></thead><tbody>
+  {% for c in draft.criteria_coverage %}
+  <tr><td>{{ c.criterion }}{% if not c.essential %} <span class="muted">(desirable)</span>{% endif %}
+  <details><summary>Why</summary>{{ c.evidence }}</details></td>
+  <td><span class="cover {{ c.status|replace(' ', '-') }}">{{ c.status|capitalize }}</span></td></tr>
+  {% endfor %}</tbody></table>{% endif %}
+  <details class="advert"><summary>Read the advert</summary>{{ advert }}</details>
+</section>
+
+<section aria-label="Your application">
+{% if draft.missing_info and editable %}
+  <h2>Questions for you ({{ draft.missing_info|length }})</h2>
+  <p class="muted">Answers are saved on this computer and reused, so you're asked only once.</p>
+  <form method="post" action="/review/{{ job.vacancy_id }}/answers" class="questions">
+  {% for m in draft.missing_info %}
+    {% set item = items.get(m.field_id) %}
+    <div class="question">
+      <input type="hidden" name="n" value="{{ loop.index }}">
+      <input type="hidden" name="question:{{ loop.index }}" value="{{ m.question }}">
+      <label for="answer:{{ loop.index }}">{{ m.question }}</label>
+      {% if item and is_ai_question(item) %}<p class="muted">Only you can answer this one. TracPilot never fills it in, and won't reuse your answer.</p>{% endif %}
+      {{ answer_input(item, "answer:" ~ loop.index) }}
+      {% if not (item and item.required) %}<button class="link" formaction="/review/{{ job.vacancy_id }}/dismiss" name="question" value="{{ m.question }}">Doesn't apply</button>{% endif %}
+    </div>
+  {% endfor %}
+  <button>Save answers</button>
+  </form>
+{% endif %}
+
+{% if draft.problems %}
+  <h2>Points to check</h2>
+  <ul>{% for p in draft.problems %}<li{% if p.hard %} class="bad"{% endif %}>{{ p.message }}</li>{% endfor %}</ul>
+{% endif %}
+
+  <form method="post" action="/review/{{ job.vacancy_id }}/save" id="edit">
+  <h2><label for="statement">Supporting statement</label></h2>
+  <textarea name="statement" id="statement" rows="28"{% if limit %} data-limit="{{ limit.value }}" data-kind="{{ limit.kind }}"{% endif %}{% if not editable %} readonly{% endif %}>{{ draft.supporting_statement }}</textarea>
+  <span class="counter" data-for="statement">{{ draft.statement_words }} words</span>
+  {% if own %}
+  <h2>Other answers</h2>
+  {% for v in own %}
+  <div class="question"><label for="value:{{ v.field_id }}">{{ v.label }}</label>
+  {% if editable %}{{ answer_input(items.get(v.field_id), "value:" ~ v.field_id, v.shown) }}{% else %}<p>{{ v.shown }}</p>{% endif %}</div>
+  {% endfor %}{% endif %}
+  {% if editable %}<button>Save changes</button>{% endif %}
+  </form>
+
+  {% if copied %}
+  <details><summary>Copied by Trac from the last application ({{ copied|length }})</summary>
+  <dl class="copied">{% for v in copied %}<dt>{{ v.label }}</dt><dd>{{ v.shown }}</dd>{% endfor %}</dl></details>
+  {% endif %}
+
+  <details><summary>Facts used ({{ draft.claims|length }})</summary>
+  <ul class="claims">{% for c in draft.claims %}
+  <li{% if not space.supported(c) %} class="bad"{% endif %}>{{ c.text }}
+  {% if space.supported(c) %}<br><span class="muted">From {{ c.source }}: "{{ c.quote }}"</span>
+  {% elif editable %}<br>Not found in your profile. Take it out of the text, or confirm it.
+  <form method="post" action="/review/{{ job.vacancy_id }}/confirm-claim" class="inline"><button class="link" name="claim" value="{{ c.text }}">It's true</button></form>{% endif %}</li>
+  {% endfor %}</ul></details>
+
+{% if editable %}
+  <section class="decide" aria-label="Your decision">
+  {% if row.status == "approved" %}
+    <h2>Approved</h2>
+    <p>You approved this on {{ draft.approved_at|when }}. Changing it means approving it again.</p>
+  {% elif row.status in ("skipped", "draft_rejected") %}
+    <form method="post" action="/review/{{ job.vacancy_id }}/restore"><button>Put back in the queue</button></form>
+  {% elif blockers %}
+    <h2>Before you can approve</h2>
+    <ul>{% for b in blockers %}<li>{{ b }}</li>{% endfor %}</ul>
+  {% else %}
+    <h2>Approve</h2>
+    <form method="post" action="/review/{{ job.vacancy_id }}/approve" id="approve">
+      <input type="hidden" name="version" value="{{ version(draft) }}">
+      <label class="choice"><input type="checkbox" name="agree" value="yes" required> I have read the whole application, including the answers copied by Trac, and everything in it is true.{% for d in space.declarations %} {{ d.label }}{% if not d.label.endswith(".") %}.{% endif %}{% endfor %}</label>
+      <button class="primary">Approve</button>
+    </form>
+  {% endif %}
+  {% if row.status not in ("skipped", "draft_rejected") %}
+    <details><summary>Ask for a new version</summary>
+    <form method="post" action="/review/{{ job.vacancy_id }}/rewrite">
+      <label for="note">What should change? (optional)</label>
+      <textarea name="note" id="note" rows="3" maxlength="2000"></textarea>
+      <p class="muted">This replaces the statement above, including your edits. Your answers are kept.</p>
+      <button{% if running %} disabled{% endif %}>Write a new version</button>
+    </form></details>
+    <div class="row">
+      <form method="post" action="/review/{{ job.vacancy_id }}/skip"><button class="quiet">Skip this job</button></form>
+      <form method="post" action="/review/{{ job.vacancy_id }}/reject"><button class="quiet">Reject this draft</button></form>
+    </div>
+  {% endif %}
+  </section>
+{% endif %}
+</section>
+</div>
+{% endblock %}

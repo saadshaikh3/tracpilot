@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class AppStatus(StrEnum):
@@ -141,6 +141,8 @@ CREATE TABLE IF NOT EXISTS applications (
     -- for rows imported from Trac with no local job
     ext_title            TEXT,
     ext_trust            TEXT,
+    ext_band             TEXT,
+    ext_location         TEXT,
     applied_at           TEXT,
     approved_at          TEXT,
     submitted_at         TEXT,
@@ -283,7 +285,10 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
     with conn:
         conn.executescript(SCHEMA)
-        # Future migrations: `if current < 2: ...` blocks go here.
+        for name in ("ext_band", "ext_location"):  # v4; missing from older files
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(applications)")}
+            if name not in columns:
+                conn.execute(f"ALTER TABLE applications ADD COLUMN {name} TEXT")
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

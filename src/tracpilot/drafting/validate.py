@@ -102,12 +102,16 @@ def check_text(label: str, text: str, limit: FieldLimit | None, known: str) -> l
     return out
 
 
+def supported(claim: Claim, facts: str) -> bool:
+    """The claim's quote is really in the facts."""
+    quote = _norm(claim.quote)
+    return bool(quote) and f" {quote} " in f" {_norm(facts)} "
+
+
 def check_claims(claims: list[Claim], facts: str) -> list[Problem]:
-    haystack = f" {_norm(facts)} "
     out = []
     for claim in claims:
-        quote = _norm(claim.quote)
-        if not quote or f" {quote} " not in haystack:
+        if not supported(claim, facts):
             out.append(
                 Problem(
                     kind="claim",

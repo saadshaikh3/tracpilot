@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Review{% endblock %}
+{% block body %}
+<h1>Drafts to review</h1>
+{% if not cards %}<p class="muted">Nothing is waiting for you.</p>{% endif %}
+<div class="cards">
+{% for item, draft in cards %}
+<article class="card">
+  <h2><a href="/review/{{ item.vacancy_id }}">{{ item.title }}</a></h2>
+  <p>{{ item.trust }}{% if item.band %}<br><span class="muted">{{ item.band }}</span>{% endif %}</p>
+  <p><span class="tag {{ item.status.value }}">{{ item.status.value|status_text }}</span>
+  {% if running == item.vacancy_id %}<span class="tag">Being rewritten</span>{% endif %}</p>
+  <p class="{{ item.closing|closing_class }}">{{ item.closing|closing_text }}</p>
+  {% if draft %}
+  {% set essential = draft.criteria_coverage|selectattr("essential")|list %}
+  <ul class="plain muted">
+    {% if essential %}<li>{{ essential|selectattr("status", "equalto", "met")|list|length }} of {{ essential|length }} essential criteria met</li>{% endif %}
+    {% if draft.missing_info %}<li>{{ draft.missing_info|length }} question{{ "s" if draft.missing_info|length > 1 }} for you</li>{% endif %}
+    {% if draft.problems %}<li>{{ draft.problems|length }} point{{ "s" if draft.problems|length > 1 }} to check</li>{% endif %}
+    {% if not draft.form_was_read %}<li>Form not read from Trac yet</li>{% endif %}
+  </ul>
+  {% endif %}
+</article>
+{% endfor %}
+</div>
+{% if aside %}
+<h2>Set aside</h2>
+<table><tbody>
+{% for item, draft in aside %}
+<tr><td><a href="/review/{{ item.vacancy_id }}">{{ item.title }}</a></td><td>{{ item.trust }}</td><td>{{ item.status.value|status_text }}</td></tr>
+{% endfor %}
+</tbody></table>
+{% endif %}
+{% endblock %}

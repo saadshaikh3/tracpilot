@@ -4,9 +4,9 @@ TracPilot finds new NHS jobs on Trac each day, drafts tailored applications from
 for you to review and approve, and keeps every application and its status in one folder on
 your own computer.
 
-> **Status: in development (Phase 5 of 10).** Setup, sign-in, search, importing past
-> applications, building the profile, reading jobs and forms, and drafting work. Reviewing in
-> the browser, submitting and scheduled runs don't yet. The full end-user guide (install,
+> **Status: in development (Phase 6 of 10).** Setup, sign-in, search, importing past
+> applications, building the profile, reading jobs and forms, drafting, and reviewing in the
+> browser work. Submitting and scheduled runs don't yet. The full end-user guide (install,
 > setup, daily use, uninstall) will be written in Phase 10.
 
 ## Developer quick start (Windows PowerShell)
@@ -20,6 +20,19 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+## Reviewing drafts
+
+`tracpilot review` opens a page in your browser with the drafts waiting for you, a dashboard
+and a list of all your applications. Only the browser it opens can see it, and it closes when
+you press Ctrl+C.
+
+- Answer the questions TracPilot couldn't answer from your profile. Most answers are saved and
+  reused; questions about how the application was written are asked every time.
+- Edit anything, or ask for a new version and say what should change.
+- Approve only when you have read all of it. A later change needs a new approval.
+
+`tracpilot sync-status` updates the dashboard from your Trac account.
 
 ## Your responsibilities
 

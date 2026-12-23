@@ -53,7 +53,7 @@ class FieldValue(BaseModel):
     label: str
     value: str  # what Trac expects: text, or the option's value
     shown: str  # what the applicant reads
-    origin: Literal["trac", "saved_answer", "drafted", "not_applicable"]
+    origin: Literal["trac", "saved_answer", "drafted", "not_applicable", "applicant"]
 
 
 class Problem(BaseModel):
@@ -75,6 +75,8 @@ class ApplicationDraft(BaseModel):
     missing_info: list[MissingInfo] = Field(default_factory=list)
     claims: list[Claim] = Field(default_factory=list)
     problems: list[Problem] = Field(default_factory=list)
+    dismissed: list[str] = Field(default_factory=list)  # questions that don't apply
+    confirmed_claims: list[str] = Field(default_factory=list)  # checked by the applicant
     examples_used: list[str] = Field(default_factory=list)
     model: str = ""
     input_tokens: int = 0
@@ -82,6 +84,10 @@ class ApplicationDraft(BaseModel):
     created_at: str = ""
     edited_by_applicant: bool = False
     approved_at: str | None = None
+
+    @property
+    def statement_words(self) -> int:
+        return len(self.supporting_statement.split())
 
     @property
     def needs_input(self) -> bool:

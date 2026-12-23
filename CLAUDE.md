@@ -329,6 +329,8 @@ Rules:
 - No external CDN assets; everything is served locally.
 - The reviewer model's critique (§10.4) is shown beside each draft: scores, issues and suggested fixes, with a button to apply a suggested fix.
 
+**Built 2026-12-23:** the link works once and is exchanged for a strict same-site cookie; every request is checked for the right address, cookie and origin. A draft can be approved only when its form was read from Trac, no question is open, no hard check fails, every unsupported claim was confirmed or removed, and the applicant ticks that it is all true (this includes the form's own declaration). Any later change withdraws the approval. "Approve and submit now" comes with Phase 7, and the critique with Phase 8.
+
 ### 10.2 Dashboard
 A home page the applicant actually wants to open:
 - **Today:** jobs found, drafted, waiting for review, submitted, failed or blocked, with links.

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} | TracPilot</title>
+<meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="data:,">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+{% block head %}{% endblock %}
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">TracPilot</a>
+  <nav>
+    {% for key, link, name in [("dashboard", "/", "Dashboard"), ("review", "/review", "Review"), ("applications", "/applications", "Applications")] %}
+    <a href="{{ link }}"{% if here == key %} aria-current="page"{% endif %}>{{ name }}</a>
+    {% endfor %}
+  </nav>
+</header>
+<main>
+{% if done %}<p class="notice good" role="status">{{ done }}</p>{% endif %}
+{% if problem %}<p class="notice bad" role="alert">{{ problem }}</p>{% endif %}
+{% block body %}{% endblock %}
+</main>
+</body>
+</html>

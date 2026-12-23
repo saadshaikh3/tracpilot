@@ -55,7 +55,13 @@ def shown(item: FormField, value: str) -> str:
 def to_value(item: FormField, answer: str) -> str | None:
     """The value Trac expects for an answer, or None if it isn't one of the options."""
     if not item.options:
-        return answer.strip() or None
+        answer = answer.strip()
+        if item.type == "date" and not re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", answer):
+            return None
+        return answer or None
+    if item.type == "checkbox":
+        chosen = [item.option(part) for part in answer.split("; ")]
+        return ",".join(o.value for o in chosen) if chosen and all(chosen) else None
     option = item.option(answer)
     return option.value if option else None
 

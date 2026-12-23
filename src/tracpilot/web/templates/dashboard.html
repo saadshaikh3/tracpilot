@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block head %}<script src="/static/chart.umd.js" defer></script><script src="/static/charts.js" defer></script>{% endblock %}
+{% block body %}
+<h1>Your applications</h1>
+{% for w in unknown %}
+<form method="post" action="/wording" class="notice row">
+<span>Trac shows a status TracPilot doesn't know: <strong>{{ w }}</strong>. What does it mean?</span>
+<input type="hidden" name="wording" value="{{ w }}">
+<select name="status" aria-label="Meaning of {{ w }}"><option value="">Choose...</option>{% for s in outcomes %}<option value="{{ s.value }}">{{ s.value|status_text }}</option>{% endfor %}</select>
+<button>Save</button></form>
+{% endfor %}
+<section class="tiles" aria-label="Now">
+{% for name, n, link in [("To review", counts.drafted + counts.needs_input, "/review"), ("Approved, not sent", counts.approved, "/review"), ("New jobs", counts.new, None), ("Sent", funnel[0].total, "/applications"), ("Failed", counts.failed, "/review")] %}
+<{{ "a" if link else "div" }} class="tile"{% if link %} href="{{ link }}"{% endif %}><span>{{ name }}</span><strong>{{ n }}</strong></{{ "a" if link else "div" }}>
+{% endfor %}
+</section>
+<p class="muted">{% if run %}Last run {{ run.started_at|when }}: {{ run.status }}{% if run.message %}. {{ run.message }}{% endif %}{% else %}No daily run yet.{% endif %}</p>
+
+<div class="grid">
+<section class="panel"><h2>Coming up</h2>
+{% if not closing and not interviews %}<p class="muted">Nothing coming up.</p>{% endif %}
+<ul class="plain">{% for a in interviews %}<li><a href="/application/{{ a.id }}">{{ a.title }}</a><br><span class="tag {{ a.status.value }}">{{ a.status.value|status_text }}</span> {{ a.trust }}{% if a.interview %}, {{ a.interview|when }}{% endif %}</li>{% endfor %}
+{% for a in closing %}<li><a href="/review/{{ a.vacancy_id }}">{{ a.title }}</a><br><span class="{{ a.closing|closing_class or 'muted' }}">{{ a.closing|closing_text }}</span></li>{% endfor %}</ul></section>
+
+<section class="panel"><h2>How far applications get</h2>
+<table class="bars"><tbody>{% for r in funnel %}
+<tr{% if r.small %} class="small"{% endif %}><th scope="row">{{ r.label }}</th><td><progress max="{{ r.total or 1 }}" value="{{ r.part }}">{{ r.percent }}%</progress></td><td class="nowrap">{{ r.part }}{% if not loop.first %} <span class="muted">({{ r.percent }}%)</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table>
+<p class="muted">Out of {{ funnel[0].total }} sent. An interview counts as shortlisted too.</p></section>
+
+<section class="panel"><h2>Applications sent each week</h2>
+<div class="chart"><canvas data-chart="weeks" data-values='{{ weeks|tojson }}' role="img" aria-label="Applications sent in each of the last 26 weeks"></canvas></div>
+<details><summary>Show as a table</summary><table><tbody>{% for l in weeks.labels %}{% if weeks["values"][loop.index0] %}<tr><td>Week of {{ l }}</td><td>{{ weeks["values"][loop.index0] }}</td></tr>{% endif %}{% endfor %}</tbody></table></details></section>
+
+<section class="panel"><h2>Shortlist rate so far</h2>
+{% if trend.labels|length > 1 %}
+<div class="chart"><canvas data-chart="trend" data-values='{{ trend|tojson }}' role="img" aria-label="Share of answered applications that were shortlisted, month by month"></canvas></div>
+<details><summary>Show as a table</summary><table><tbody>{% for l in trend.labels %}<tr><td>{{ l }}</td><td>{{ trend["values"][loop.index0] }}% of {{ trend.sizes[loop.index0] }}</td></tr>{% endfor %}</tbody></table></details>
+{% else %}<p class="muted">Shown once applications from two different months have an answer.</p>{% endif %}</section>
+</div>
+
+<h2>Shortlist rate by group</h2>
+<p class="muted">Only applications with an answer count. Groups of fewer than 5 are greyed out, because a rate from so few says very little.</p>
+<div class="grid">{% for name, rates in breakdowns.items() %}
+<section class="panel"><h3>{{ name }}</h3>{% if not rates %}<p class="muted">No answers yet.</p>{% endif %}
+<table><tbody>{% for r in rates %}<tr{% if r.small %} class="small"{% endif %}><td>{{ r.label }}</td><td class="nowrap num">{{ r.percent }}% <span class="muted">{{ r.part }} of {{ r.total }}</span></td></tr>{% endfor %}</tbody></table></section>
+{% endfor %}</div>
+
+{% if playbook %}<section class="panel"><h2>What's working</h2><pre>{{ playbook }}</pre></section>{% endif %}
+
+<h2>Latest applications</h2>
+<div class="scroll"><table><tbody>{% for a in recent %}<tr><td class="nowrap">{{ a.applied|when }}</td><td><a href="/application/{{ a.id }}">{{ a.title }}</a></td><td>{{ a.trust }}</td><td><span class="tag {{ a.status.value }}">{{ a.status.value|status_text }}</span></td></tr>{% endfor %}</tbody></table></div>
+<p><a href="/applications">All applications</a></p>
+{% endblock %}

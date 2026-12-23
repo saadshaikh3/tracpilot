@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Applications{% endblock %}
+{% block body %}
+<h1>All applications</h1>
+<form class="filters" method="get" action="/applications">
+  <label>Search <input type="search" name="text" value="{{ chosen.text }}" placeholder="Job, trust, grade or place"></label>
+  <label>Status <select name="status"><option value="">Any</option>{% for s in statuses %}<option value="{{ s }}"{% if s == chosen.status %} selected{% endif %}>{{ s|status_text }}</option>{% endfor %}</select></label>
+  <label>From <input type="date" name="since" value="{{ chosen.since }}"></label>
+  <label>To <input type="date" name="until" value="{{ chosen.until }}"></label>
+  <button>Show</button>
+  <button formaction="/applications.csv" class="quiet">Download as CSV</button>
+</form>
+<p class="muted">Showing {{ apps|length }} of {{ total }}.</p>
+<div class="scroll"><table>
+<thead><tr><th>Applied</th><th>Job</th><th>Trust</th><th>Grade</th><th>Place</th><th>Closing date</th><th>Status</th><th>Status recorded</th></tr></thead>
+<tbody>{% for a in apps %}
+<tr><td class="nowrap">{{ a.applied|when }}</td><td><a href="/application/{{ a.id }}">{{ a.title }}</a></td><td>{{ a.trust }}</td><td>{{ a.band or "" }}</td><td>{{ a.location or "" }}</td><td class="nowrap">{{ a.closing|when }}</td><td><span class="tag {{ a.status.value }}">{{ a.status.value|status_text }}</span></td><td class="nowrap">{{ a.status_changed[:10]|when }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% endblock %}

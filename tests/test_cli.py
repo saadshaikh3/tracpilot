@@ -53,9 +53,6 @@ def test_version() -> None:
     "args",
     [
         ["run", "--dry-run"],
-        ["review"],
-        ["dashboard"],
-        ["sync-status"],
         ["insights"],
         ["submit", "--id", "3"],
         ["schedule", "show"],

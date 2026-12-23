@@ -618,13 +618,24 @@ def run(
 @app.command()
 def review() -> None:
     """Open the local web app: review queue, dashboard and insights."""
-    _not_built("review", 6, "local web app")
+    import webbrowser
+
+    from tracpilot.web import server
+
+    layout = _layout_or_exit()
+
+    def ready(link: str) -> None:
+        console.print("TracPilot is open in your browser. Press Ctrl+C here to close it.")
+        if not webbrowser.open(link):
+            console.print(f"Open this link yourself (it works once): {link}", soft_wrap=True)
+
+    server.serve(layout, ready)
 
 
 @app.command("dashboard", hidden=True)
 def dashboard() -> None:
     """Alias for `review`."""
-    _not_built("dashboard", 6, "local web app")
+    review()
 
 
 @app.command("import-applications")
@@ -693,7 +704,33 @@ def import_applications(
 @app.command("sync-status")
 def sync_status() -> None:
     """Reconcile application statuses from your Trac account now."""
-    _not_built("sync-status", 6, "status reconciliation")
+    from tracpilot.reconcile import sync
+    from tracpilot.trac import past_applications, session
+
+    layout = _layout_or_exit()
+    settings = load_settings(layout.settings_file)
+    try:
+        with _signed_in_trac(settings, layout, "tracpilot sync-status") as nav:
+            rows = past_applications.list_applications(nav)
+    except (TracUnavailable, session.BlockDetected) as exc:
+        err.print(f"[red]Couldn't check Trac:[/] {exc}")
+        raise typer.Exit(1) from None
+    if not rows:
+        err.print("[red]Trac showed no applications.[/] Nothing was changed.")
+        raise typer.Exit(1)
+    with db.open_db(layout.db_path) as conn:
+        sync.sync_from_imports(layout, conn)
+        result = sync.sync_rows(conn, rows)
+    console.print(
+        f"Checked {len(rows)} applications: {result.added} added, {len(result.changed)} changed."
+    )
+    for line in result.changed:
+        console.print(f"  {line}")
+    if result.unknown:
+        console.print(
+            f"Unknown wording: {', '.join(result.unknown)}. Run `tracpilot review` to say what "
+            "it means."
+        )
 
 
 @app.command()

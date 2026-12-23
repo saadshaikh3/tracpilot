@@ -45,6 +45,9 @@ STATEMENT_ONLY = FormSchema(
 )
 
 
+EDITABLE = {"new", "drafted", "needs_input", "approved", "failed", "skipped", "draft_rejected"}
+
+
 class CannotDraft(RuntimeError):
     """Something needed for drafting isn't there yet."""
 
@@ -60,12 +63,17 @@ class Job:
     essential: int
 
 
-def load_job(layout: DataLayout, vacancy_id: str) -> Job:
+def job_folder(layout: DataLayout, vacancy_id: str) -> Path:
     folder = next(
         (p for p in layout.applications.glob(f"*_{vacancy_id}") if (p / "job.json").exists()), None
     )
     if folder is None:
         raise CannotDraft(f"The advert for vacancy {vacancy_id} hasn't been read yet.")
+    return folder
+
+
+def load_job(layout: DataLayout, vacancy_id: str) -> Job:
+    folder = job_folder(layout, vacancy_id)
     data = json.loads((folder / "job.json").read_text(encoding="utf-8"))
     parts = [(folder / "advert.md").read_text(encoding="utf-8")]
     for path in sorted((folder / "attachments").glob("*")):
@@ -91,6 +99,61 @@ def _documents(layout: DataLayout) -> list[tuple[str, str]]:
         if text:
             found.append((path.name, text[:MAX_DOCUMENT_CHARS]))
     return found
+
+
+def _answers_text(layout: DataLayout) -> str:
+    """What the applicant has told TracPilot before, without the personal questions."""
+    if not layout.answers_json.exists():
+        return ""
+    items = json.loads(layout.answers_json.read_text(encoding="utf-8"))
+    return "\n\n".join(
+        f"Question: {i['question']}\nAnswer: {i['answer']}"
+        for i in items
+        if not questions.APPLICANT_ONLY.search(i["question"])
+    )
+
+
+@dataclass
+class Material:
+    """Everything a draft may take facts from."""
+
+    profile: str
+    documents: list[tuple[str, str]]
+    examples: list[retrieval.Example]
+
+    @property
+    def facts(self) -> str:
+        parts = [self.profile, *(t for _, t in self.documents)]
+        return "\n".join([*parts, *(e.statement for e in self.examples)])
+
+
+def gather(layout: DataLayout, conn: sqlite3.Connection, job: Job) -> Material:
+    profile = load_profile(layout.profile_json)
+    if profile is None:
+        raise CannotDraft("There is no profile yet. Run `tracpilot setup --only profile`.")
+    documents = _documents(layout)
+    if told := _answers_text(layout):
+        documents.insert(0, ("the applicant's answers", told))
+    return Material(
+        profile=prompts.profile_lines(profile),
+        documents=documents,
+        examples=retrieval.choose_examples(layout, conn, job.title, job.person_spec),
+    )
+
+
+def load_form(job: Job) -> tuple[FormSchema, bool]:
+    """The job's form, and whether it has really been read from Trac."""
+    path = job.folder / "form_schema.json"
+    if path.exists():
+        return FormSchema.model_validate_json(path.read_text(encoding="utf-8")), True
+    return STATEMENT_ONLY, False
+
+
+def load_draft(folder: Path) -> ApplicationDraft | None:
+    path = folder / "draft.json"
+    if not path.exists():
+        return None
+    return ApplicationDraft.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def _assemble(
@@ -160,35 +223,35 @@ def draft_application(
     settings: Settings,
     vacancy_id: str,
     *,
+    note: str = "",
     on_usage: Callable[[Generation], None] | None = None,
 ) -> ApplicationDraft:
-    profile = load_profile(layout.profile_json)
-    if profile is None:
-        raise CannotDraft("There is no profile yet. Run `tracpilot setup --only profile`.")
     job = load_job(layout, vacancy_id)
-    schema_file = job.folder / "form_schema.json"
-    was_read = schema_file.exists()
-    form = (
-        FormSchema.model_validate_json(schema_file.read_text(encoding="utf-8"))
-        if was_read
-        else STATEMENT_ONLY
-    )
+    material = gather(layout, conn, job)
+    form, was_read = load_form(job)
+    before = load_draft(job.folder)
     plan = questions.plan(form, saved_answers.load(layout.answers_json))
-    examples = retrieval.choose_examples(layout, conn, job.title, job.person_spec)
-    documents = _documents(layout)
+    if before:  # the applicant's own answers stay, whatever is rewritten
+        own = {v.field_id: v for v in before.values if v.origin == "applicant"}
+        plan.values = [v for v in plan.values if v.field_id not in own] + list(own.values())
+        plan.missing = [m for m in plan.missing if m.field_id not in own]
+        plan.to_draft = [f for f in plan.to_draft if f.id not in own]
+    dismissed = before.dismissed if before else []
+    plan.missing = [m for m in plan.missing if m.question not in dismissed]
     box = questions.statement_field(form)
-    profile_text = prompts.profile_lines(profile)
     prompt = prompts.user_prompt(
-        profile=profile_text,
-        documents=documents,
-        examples=examples,
+        profile=material.profile,
+        documents=material.documents,
+        examples=material.examples,
         job=job.text,
         questions=plan.to_draft,
         limit=box.limit if box else None,
         writing=settings.writing,
         playbook=layout.playbook.read_text(encoding="utf-8") if layout.playbook.exists() else "",
+        note=note,
+        not_again=dismissed,
     )
-    facts = "\n".join([profile_text, *(t for _, t in documents), *(e.statement for e in examples)])
+    facts = f"{material.facts}\n{note}"
     known = f"{facts}\n{job.text}"
     spent = {"in": 0, "out": 0}
 
@@ -219,7 +282,8 @@ def draft_application(
         if len(left) <= len(fixable):
             draft = revised
     draft.form_was_read = was_read
-    draft.examples_used = [e.folder for e in examples]
+    draft.dismissed = dismissed
+    draft.examples_used = [e.folder for e in material.examples]
     draft.model = gen.model
     draft.input_tokens, draft.output_tokens = spent["in"], spent["out"]
     draft.created_at = db.now_iso()
@@ -258,20 +322,26 @@ def save_draft(layout: DataLayout, conn: sqlite3.Connection, draft: ApplicationD
     row = conn.execute(
         "SELECT id, status FROM applications WHERE job_id = ? ORDER BY id DESC", (job_id,)
     ).fetchone()
-    status = db.AppStatus.NEEDS_INPUT if draft.needs_input else db.AppStatus.DRAFTED
+    if draft.approved_at:
+        status = db.AppStatus.APPROVED
+    else:
+        status = db.AppStatus.NEEDS_INPUT if draft.needs_input else db.AppStatus.DRAFTED
     if row is None:
         app_id = db.create_application(conn, job_id, status)
-    elif row["status"] in ("new", "drafted", "needs_input", "failed"):
+    elif row["status"] in EDITABLE:
         app_id = row["id"]
         db.set_application_status(conn, app_id, status, db.StatusSource.PIPELINE)
     else:
         raise CannotDraft(f"This application is already {row['status']}; it wasn't changed.")
     with conn:
         conn.execute(
-            "UPDATE applications SET archive_dir = ?, statement_words = ? WHERE id = ?",
+            "UPDATE applications SET archive_dir = ?, statement_words = ?,"
+            " edited_by_applicant = ?, approved_at = ? WHERE id = ?",
             (
                 folder.relative_to(layout.root).as_posix(),
-                validate.count(draft.supporting_statement, "words"),
+                draft.statement_words,
+                int(draft.edited_by_applicant),
+                draft.approved_at,
                 app_id,
             ),
         )
