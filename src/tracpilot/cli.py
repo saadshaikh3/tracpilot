@@ -334,6 +334,23 @@ def _signed_in_trac(
             ) from exc
 
 
+@contextmanager
+def _public_browser(settings: Settings, layout: paths.DataLayout | None, note: str):
+    """A browser for the public job board; no Trac sign-in."""
+    from tracpilot.trac import session
+
+    headed = settings.trac_browser.visible
+    record = _event_recorder(layout, note)
+    with session.open_context(headed=headed) as context:
+        yield session.Navigator.for_run(
+            session.first_page(context),
+            settings,
+            headed=headed,
+            notify=console.print,
+            on_event=record,
+        )
+
+
 def _import_from_trac(
     settings: Settings,
     layout: paths.DataLayout,
@@ -893,13 +910,14 @@ def dev_read_job(
     vacancy: str = typer.Argument(..., help="Vacancy number, or the advert's address."),
 ) -> None:
     """Developer tool: read one advert, its documents and its start questions. Changes nothing
-    on Trac."""
+    on Trac. An advert's healthjobsuk.com address is read without signing in to Trac."""
     from tracpilot import db
     from tracpilot.profile import answers
     from tracpilot.profile.models import load_profile
     from tracpilot.trac import job_page, session, start_questions
+    from tracpilot.trac.form_reader import FormSchema
     from tracpilot.trac.search import vacancy_id_from_url
-    from tracpilot.trac.selectors import ADVERT_URL_TEMPLATE
+    from tracpilot.trac.selectors import ADVERT_URL_TEMPLATE, SEARCH_BASE_URL
 
     vacancy_id = vacancy if vacancy.isdigit() else vacancy_id_from_url(vacancy)
     if vacancy_id is None:
@@ -907,15 +925,19 @@ def dev_read_job(
         raise typer.Exit(2)
     layout = paths.require_layout()
     settings = load_settings(layout.settings_file)
-    url = ADVERT_URL_TEMPLATE.format(vacancy_id=vacancy_id)
+    public = vacancy.startswith(SEARCH_BASE_URL)
+    url = vacancy if public else ADVERT_URL_TEMPLATE.format(vacancy_id=vacancy_id)
+    opened = _public_browser if public else _signed_in_trac
+    form = FormSchema()
     try:
         with (
-            _signed_in_trac(settings, layout, "read a job") as nav,
+            opened(settings, layout, "read a job") as nav,
             db.open_db(layout.db_path) as conn,
         ):
             advert, folder, failed = job_page.fetch_job(nav, layout, conn, url)
-            nav.goto(url)
-            form = start_questions.read_start_form(nav.page.content())
+            if not public:
+                nav.goto(url)
+                form = start_questions.read_start_form(nav.page.content())
     except (TracUnavailable, session.BlockDetected, job_page.NotAnAdvert) as exc:
         err.print(f"[red]Couldn't read the job:[/] {exc}")
         raise typer.Exit(1) from None
@@ -933,7 +955,7 @@ def dev_read_job(
         console.print(f"Start questions: {len(found.values)} answered from the profile.")
         for item in found.questions:
             console.print(f"  To ask: {item.label}")
-    elif not form.fields:
+    elif not form.fields and not public:
         console.print("No start questions shown (closed, or already started on Trac).")
     console.print(f"Saved in {folder}")
 
@@ -961,10 +983,17 @@ def dev_read_form(
                 console.print(f"  {title}: {count} questions")
 
             schema, failed = form_reader.walk_application(nav, application_id, record)
+            page = nav.page.content()
     except (TracUnavailable, session.BlockDetected, form_reader.FormNotShown) as exc:
         err.print(f"[red]Couldn't read the form:[/] {exc}")
         raise typer.Exit(1) from None
-    paths.atomic_write_text(folder / "form_schema.json", schema.model_dump_json(indent=2) + "\n")
+    # With its job too, so the application can be drafted from it.
+    jobs = [j.parent for j in layout.applications.glob("*/job.json")]
+    jobs = [j for j in jobs if j.name.rpartition("_")[2] in page]
+    for target in [folder, *(jobs if len(jobs) == 1 else [])]:
+        paths.atomic_write_text(
+            target / "form_schema.json", schema.model_dump_json(indent=2) + "\n"
+        )
     console.print(
         f"[green]Read {len(schema.sections)} sections, {len(schema.fields)} questions.[/] "
         f"Saved in {folder} (git-ignored; contains personal data)."
@@ -972,6 +1001,43 @@ def dev_read_form(
     if failed:
         err.print(f"[red]Didn't open:[/] {', '.join(failed)}")
         raise typer.Exit(1)
+
+
+@app.command("dev-draft", hidden=True)
+def dev_draft(
+    vacancy_id: str = typer.Argument(..., help="Vacancy number of a job already read."),
+) -> None:
+    """Developer tool: draft one application from saved files. Doesn't open Trac."""
+    from tracpilot import db
+    from tracpilot.drafting import drafter
+    from tracpilot.drafting.backends.base import BackendError, make_backend
+
+    layout = paths.require_layout()
+    settings = load_settings(layout.settings_file)
+    try:
+        with db.open_db(layout.db_path) as conn:
+            backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
+            with console.status("Drafting. This takes a few minutes..."):
+                draft = drafter.draft_application(
+                    backend,
+                    layout,
+                    conn,
+                    settings,
+                    vacancy_id,
+                    on_usage=lambda g: db.record_usage(conn, g, "draft"),
+                )
+            folder = drafter.save_draft(layout, conn, draft)
+    except (drafter.CannotDraft, BackendError) as exc:
+        err.print(f"[red]Couldn't draft it:[/] {exc}")
+        raise typer.Exit(1) from None
+    words = len(draft.supporting_statement.split())
+    console.print(f"[bold]{draft.job_title}[/]: {words}-word statement.")
+    console.print(
+        f"{len(draft.missing_info)} questions for you, {len(draft.problems)} points to check."
+    )
+    if not draft.form_was_read:
+        console.print("This job's form hasn't been read yet, so only the statement was drafted.")
+    console.print(f"Saved in {folder / 'draft.md'}")
 
 
 @app.command("dev-capture", hidden=True)

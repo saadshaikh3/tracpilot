@@ -1,0 +1,111 @@
+"""Decide who answers each question on a form: Trac's copy, a saved answer, the drafting model,
+or only the applicant."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from tracpilot.drafting.models import FieldValue, MissingInfo
+from tracpilot.profile import answers as saved_answers
+from tracpilot.trac.form_reader import FormField, FormSchema
+
+# §1.8: how an application was written is always the applicant's own answer.
+AI_LETTERS = re.compile(r"\bA\.?I\b")  # capitals only
+AI_QUESTION = re.compile(
+    r"artificial intelligence|chat\s?gpt|\bgenerative\b|language model"
+    r"|how (?:this|your|the) application (?:was|has been) (?:prepared|written|completed)",
+    re.IGNORECASE,
+)
+# Personal, legal or monitoring questions. Nobody but the applicant answers these.
+APPLICANT_ONLY = re.compile(
+    r"convict|caution|criminal|offence|fitness to practi|investigation|proceedings"
+    r"|conditions or undertakings|restrictions|removed from the register|disciplin|dismiss"
+    r"|relationship with|related to|disab|armed forces|care system|religio|ethnic|gender|\bsex\b"
+    r"|sexual|think of yourself|marital|date of birth|national insurance|guaranteed interview"
+    r"|consent|first saw|how did you (?:learn|hear)|health",
+    re.IGNORECASE,
+)
+_FOLLOW_UP = re.compile(r"^\W*if (?:yes|so|applicable)\b", re.IGNORECASE)
+_STATEMENT = re.compile(r"supporting (?:information|statement)|suppinfo", re.IGNORECASE)
+
+
+def is_ai_question(item: FormField) -> bool:
+    text = f"{item.label} {item.help or ''}"
+    return bool(AI_LETTERS.search(text) or AI_QUESTION.search(text))
+
+
+def statement_field(form: FormSchema) -> FormField | None:
+    boxes = [f for f in form.fields if f.type == "textarea" and f.visible]
+    return next((f for f in boxes if _STATEMENT.search(f"{f.id} {f.label}")), None)
+
+
+@dataclass
+class Plan:
+    values: list[FieldValue] = field(default_factory=list)
+    to_draft: list[FormField] = field(default_factory=list)
+    missing: list[MissingInfo] = field(default_factory=list)
+
+
+def shown(item: FormField, value: str) -> str:
+    labels = {o.value: o.label for o in item.options}
+    return ", ".join(labels.get(v, v) for v in value.split(",")) if labels else value
+
+
+def to_value(item: FormField, answer: str) -> str | None:
+    """The value Trac expects for an answer, or None if it isn't one of the options."""
+    if not item.options:
+        return answer.strip() or None
+    option = item.option(answer)
+    return option.value if option else None
+
+
+def plan(form: FormSchema, given: dict[str, str]) -> Plan:
+    out = Plan()
+    statement = statement_field(form)
+    previous: str | None = None  # the answer to the question just before
+    for item in form.fields:
+        if not item.visible or item is statement:
+            continue
+        answer = given.get(saved_answers.key(item.label))
+        value = to_value(item, answer) if answer else None
+        if is_ai_question(item):
+            out.missing.append(MissingInfo(field_id=item.id, question=item.label))
+            previous = None
+        elif item.is_declaration:
+            continue  # ticked only when the applicant approves
+        elif item.prefilled:
+            previous = shown(item, item.value)
+            _add(out, item, item.value, "trac")
+        elif value:
+            previous = shown(item, value)
+            _add(out, item, value, "saved_answer")
+        elif _FOLLOW_UP.match(item.label):
+            if (previous or "").casefold() == "no":
+                if item.required and not item.options:
+                    _add(out, item, "Not applicable", "not_applicable")
+            elif item.required:
+                question = f"Only if you answer yes to the question before: {item.label}"
+                out.missing.append(MissingInfo(field_id=item.id, question=question))
+            # An optional follow-up stays empty. "previous" still belongs to the main question.
+        elif APPLICANT_ONLY.search(item.label):
+            if item.required or item.type in ("select", "radio"):
+                out.missing.append(MissingInfo(field_id=item.id, question=item.label))
+            previous = None
+        else:
+            if item.required:
+                out.to_draft.append(item)
+            previous = None
+    return out
+
+
+def _add(out: Plan, item: FormField, value: str, origin: str) -> None:
+    out.values.append(
+        FieldValue(
+            field_id=item.id,
+            label=item.label,
+            value=value,
+            shown=shown(item, value),
+            origin=origin,
+        )
+    )
