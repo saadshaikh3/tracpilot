@@ -253,3 +253,81 @@ def test_read_job_command(tmp_path, monkeypatch) -> None:
     advert = "<main><h2>Vacancy closed</h2></main>"
     result = CliRunner().invoke(app, ["dev-read-job", "123"])
     assert result.exit_code == 1 and "Couldn't read the job" in result.output
+
+
+# --------------------------------------------------------------------------- the whole form
+
+
+def _row(name: str, title: str) -> str:
+    button = f'<input type="button" value="Open" id="blk_1_App.Edit_Fieldset_{name}"'
+    return f"""<div class="list-group-item"><div class="field-caption">{title}</div>
+<div class="open-form-widget">{button} onclick="openSection('{name}')"></div></div>"""
+
+
+# Like Trac: "Open" shows a loading message, then the questions, all without a new address.
+FORM_PAGE = f"""<main id="main-content"><h2>Application for employment</h2>
+{_row("persdetails", "Personal details")}{_row("info", "Supporting information")}
+{_row("broken", "Never opens")}
+<input type="button" value="Mark section as complete" onclick="location='/bad'">
+<input type="button" value="Submit application" onclick="location='/bad'"></main>
+<script>
+const parts = {{
+ persdetails: '<div class="form-widget-container" id="t_container"><label class="form-label" '
+  + 'for="t">Town</label><input id="t" name="t" value="Leeds"></div>',
+ info: '<div class="form-widget-container" id="s_container"><label class="form-label" for="s">'
+  + 'Statement (maximum 1500 words)</label><textarea id="s" name="s"></textarea></div>'}};
+function openSection(name) {{
+  if (!parts[name]) return;
+  window.jQuery = {{active: 1}};
+  const main = document.querySelector('main');
+  main.insertAdjacentHTML('beforeend', '<p>Loading</p>');
+  setTimeout(() => {{ window.jQuery.active = 0; main.lastChild.outerHTML = parts[name]; }}, 400);
+}}
+</script>"""
+
+
+def test_walk_application_opens_each_section_and_nothing_else() -> None:
+    from tests.browser import offline_page
+    from tracpilot.trac.form_reader import FormNotShown, walk_application
+
+    asked: list[str] = []
+    seen: list[tuple] = []
+
+    def trac(request):
+        asked.append(f"{request.method} {request.url}")
+        return 200, FORM_PAGE if "/application/77?" in request.url else "<main>Sent</main>"
+
+    with offline_page(trac) as page:
+        nav = Navigator(page, pause=no_pause, cookie_wait_ms=0)
+        schema, failed = walk_application(
+            nav, "77", lambda *a: seen.append(a), wait_seconds=2, steady_seconds=0.3
+        )
+        with pytest.raises(FormNotShown):
+            walk_application(nav, "88")
+    assert [(s.title, [f.id for f in s.fields]) for s in schema.sections] == [
+        ("Personal details", ["t"]),
+        ("Supporting information", ["s"]),
+    ]
+    assert schema.fields[1].limit.value == 1500
+    assert failed == ["Never opens"]
+    assert seen == [("persdetails", "Personal details", 1), ("info", "Supporting information", 1)]
+    assert all(a.startswith("GET") and "/bad" not in a for a in asked)
+
+
+def test_capture_notices_sections_opened_in_the_page(tmp_path) -> None:
+    from tests.browser import offline_page
+    from tracpilot.trac.capture import CaptureSession
+
+    with offline_page(lambda _r: (200, FORM_PAGE)) as page:
+        page.goto("https://apps.trac.jobs/application/77?x=1")
+        cap = CaptureSession(tmp_path)
+        cap.capture(page)
+        for _ in range(3):
+            cap.notice_changes(page)
+        assert cap.count == 1  # nothing changed
+        page.locator("[id$='Edit_Fieldset_info']").click()
+        for _ in range(8):
+            cap.notice_changes(page)
+            page.wait_for_timeout(150)
+    assert cap.count == 2
+    assert 'id="s_container"' in sorted(tmp_path.glob("*.html"))[1].read_text(encoding="utf-8")

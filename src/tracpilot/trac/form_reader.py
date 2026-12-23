@@ -8,12 +8,17 @@ blocks works for every trust, so no form layout is hard-coded.
 from __future__ import annotations
 
 import re
-from typing import Literal
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Literal
 
 from bs4 import BeautifulSoup, Tag
 from pydantic import BaseModel, Field
 
-from tracpilot.trac.selectors import FORM
+from tracpilot.trac.selectors import APPLICATION_FORM, FORM
+
+if TYPE_CHECKING:
+    from tracpilot.trac.session import Navigator
 
 FieldType = Literal[
     "text", "textarea", "select", "radio", "checkbox", "date", "file", "email", "tel", "number"
@@ -185,3 +190,89 @@ def read_form(html: str, form: str | None = None) -> FormSchema:
                 schema.sections.append(FormSection(title=title))
             schema.sections[-1].fields.append(field)
     return schema
+
+
+# --------------------------------------------------------------------------- the whole form
+
+
+class FormNotShown(RuntimeError):
+    """Trac didn't show an application form that can be filled in."""
+
+
+# Changes when a section opens. "busy" while the page is still fetching something.
+_PAGE_STATE = """() => {
+    const busy = window.jQuery && window.jQuery.active > 0;
+    const seen = [...document.querySelectorAll('input, select, textarea')]
+        .filter(e => e.type !== 'hidden' && e.getClientRects().length)
+        .map(e => e.id || e.name);
+    return busy ? 'busy' : seen.join('|') + '#' + document.body.innerText.length;
+}"""
+
+
+def page_state(page) -> str:
+    return page.evaluate(_PAGE_STATE)
+
+
+def section_names(html: str) -> list[tuple[str, str]]:
+    """(Trac's name, title) of each section on the application form's overview."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for button in soup.select(APPLICATION_FORM.open_button):
+        name = str(button["id"]).rpartition(".Edit_Fieldset_")[2]
+        row = button.find_parent(class_=APPLICATION_FORM.row.removeprefix("."))
+        caption = row.select_one(APPLICATION_FORM.row_caption) if row else None
+        out.append((name, _clean(caption.get_text(" ")) if caption else name))
+    return out
+
+
+def _wait_until_open(page, before: str, seconds: float, steady: float) -> bool:
+    deadline = time.monotonic() + seconds
+    last, since = before, time.monotonic()
+    while time.monotonic() < deadline:
+        page.wait_for_timeout(150)
+        now = page_state(page)
+        if now != last:
+            last, since = now, time.monotonic()
+        elif now not in (before, "busy") and time.monotonic() - since >= steady:
+            return True
+    return False
+
+
+def walk_application(
+    nav: Navigator,
+    application_id: str,
+    on_section: Callable[[str, str, int], None] | None = None,
+    *,
+    wait_seconds: float = 20,
+    steady_seconds: float = 1.5,
+) -> tuple[FormSchema, list[str]]:
+    """Open every section of a draft application and read its fields. Returns the schema and
+    the titles of sections that didn't open.
+
+    Only the "Open" buttons are pressed. Nothing is typed, saved, marked complete or submitted:
+    the page is loaded afresh before each section, which drops whatever was open.
+    """
+    url = APPLICATION_FORM.url_template.format(application_id=application_id)
+    nav.goto(url)
+    sections = section_names(nav.page.content())
+    if not sections:
+        raise FormNotShown(
+            "Trac didn't show a form to fill in. Is this a draft whose application was launched?"
+        )
+    schema, failed = FormSchema(), []
+    for index, (name, title) in enumerate(sections):
+        if index:
+            nav.goto(url)
+        known = {f.id for f in read_form(nav.page.content()).fields}
+        before = page_state(nav.page)
+        nav.pause()
+        nav.page.locator(APPLICATION_FORM.open_button_for.format(name=name)).click()
+        if not _wait_until_open(nav.page, before, wait_seconds, steady_seconds):
+            failed.append(title)
+            continue
+        nav.settle(paused=True)
+        fields = [f for f in read_form(nav.page.content()).fields if f.id not in known]
+        schema.sections.append(FormSection(title=title, fields=fields))
+        if on_section:
+            on_section(name, title, len(fields))
+    return schema, failed

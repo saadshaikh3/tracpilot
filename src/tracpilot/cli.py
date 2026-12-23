@@ -938,6 +938,42 @@ def dev_read_job(
     console.print(f"Saved in {folder}")
 
 
+@app.command("dev-read-form", hidden=True)
+def dev_read_form(
+    application_id: str = typer.Argument(..., help="Application ID of a draft on Trac."),
+) -> None:
+    """Developer tool: open every section of a draft application and record its questions.
+    Types, saves and submits nothing."""
+    from tracpilot.trac import form_reader, session
+
+    if not application_id.isdigit():
+        err.print("[red]Give the application ID (a number).[/]")
+        raise typer.Exit(2)
+    layout = paths.require_layout()
+    settings = load_settings(layout.settings_file)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = Path("tests/fixtures/raw").resolve() / f"form-{application_id}-{stamp}"
+    try:
+        with _signed_in_trac(settings, layout, "read a form") as nav:
+
+            def record(name: str, title: str, count: int) -> None:
+                session.save_evidence(nav.page, folder, name)
+                console.print(f"  {title}: {count} questions")
+
+            schema, failed = form_reader.walk_application(nav, application_id, record)
+    except (TracUnavailable, session.BlockDetected, form_reader.FormNotShown) as exc:
+        err.print(f"[red]Couldn't read the form:[/] {exc}")
+        raise typer.Exit(1) from None
+    paths.atomic_write_text(folder / "form_schema.json", schema.model_dump_json(indent=2) + "\n")
+    console.print(
+        f"[green]Read {len(schema.sections)} sections, {len(schema.fields)} questions.[/] "
+        f"Saved in {folder} (git-ignored; contains personal data)."
+    )
+    if failed:
+        err.print(f"[red]Didn't open:[/] {', '.join(failed)}")
+        raise typer.Exit(1)
+
+
 @app.command("dev-capture", hidden=True)
 def dev_capture(
     out: Path | None = typer.Option(None, "--out", help="Folder for the captured pages."),

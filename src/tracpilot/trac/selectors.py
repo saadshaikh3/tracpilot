@@ -230,6 +230,23 @@ class FormSelectors:
 FORM = FormSelectors()
 
 
+# The application form (discovered 2026-12-23). One page lists every section; "Open" loads a
+# section's questions into the same page, without changing the address.
+@dataclass(frozen=True)
+class ApplicationFormSelectors:
+    url_template: str = (
+        BASE_URL + "/application/{application_id}?CandidateTask=DraftApplicationTask"
+    )
+    # id: "blk_6806_ApplicationForm.Edit_Fieldset_supportinginfo"; the number varies.
+    open_button: str = "input[type='button'][id*='.Edit_Fieldset_']"
+    open_button_for: str = "input[type='button'][id$='.Edit_Fieldset_{name}']"
+    row: str = ".list-group-item"
+    row_caption: str = ".field-caption"
+
+
+APPLICATION_FORM = ApplicationFormSelectors()
+
+
 @dataclass(frozen=True)
 class AdvertSelectors:
     # apps.trac.jobs, then healthjobsuk.com. (Trac's logo is an h1 too.)

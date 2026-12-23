@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from tracpilot.trac import saved_login, session
 from tracpilot.trac import selectors as sel
+from tracpilot.trac.form_reader import page_state
 
 if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext, Frame, Page
@@ -41,6 +42,8 @@ class CaptureSession:
     count: int = 0
     _queue: deque[Page] = field(default_factory=deque)
     _last: dict[int, str] = field(default_factory=dict)
+    _state: dict[int, str] = field(default_factory=dict)  # at the last capture
+    _changed: dict[int, str] = field(default_factory=dict)  # seen once since then
 
     def watch(self, context: BrowserContext) -> None:
         for page in context.pages:
@@ -75,9 +78,25 @@ class CaptureSession:
                 except Exception as exc:  # page closed or navigated mid-capture
                     print(f"  (skipped a page: {type(exc).__name__})")
 
+    def notice_changes(self, page: Page) -> None:
+        """Capture a page that changed without loading, as Trac's form sections do."""
+        try:
+            now = page_state(page)
+        except Exception:  # navigating or closed
+            return
+        key = id(page)
+        if now == "busy" or key not in self._state or now == self._state[key]:
+            self._changed.pop(key, None)
+        elif self._changed.get(key) == now:  # the same twice: it has settled
+            self.capture(page)
+        else:
+            self._changed[key] = now
+
     def capture(self, page: Page) -> Path | None:
         html = session.strip_password_values(page.content())
         key = id(page)
+        with contextlib.suppress(Exception):
+            self._state[key] = page_state(page)
         fingerprint = f"{page.url}|{len(html)}"
         if self._last.get(key) == fingerprint:
             return None  # same page reported twice (navigated + load)
@@ -129,6 +148,8 @@ def run_capture(out_dir: Path, start_url: str = sel.BASE_URL) -> int:
             if not pages:
                 break
             cap.pump()
+            for open_page in pages:
+                cap.notice_changes(open_page)
             try:
                 pages[0].wait_for_timeout(400)
             except Exception:
