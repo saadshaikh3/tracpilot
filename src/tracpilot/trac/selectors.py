@@ -222,6 +222,7 @@ START_APPLICATION = StartApplicationSelectors()
 class FormSelectors:
     content: str = "main, #main-content"
     block_class: str = "form-widget-container"
+    date_class: str = "core-widget-datetime"
     label: str = ".form-label, .col-form-label"
     required_mark: str = ".required-suffix"
     help: str = ".form-help, .form-text, .help-text"

@@ -42,6 +42,14 @@ class FieldLimit(BaseModel):
     value: int
 
 
+class DatePart(BaseModel):
+    """Trac asks for a date with one list each for day (sometimes), month and year."""
+
+    name: Literal["day", "month", "year"]
+    locator: str
+    values: list[str]
+
+
 class FormField(BaseModel):
     id: str  # Trac's name for the block, e.g. "PreAppQuestions.PreScreeningquestion-17008"
     label: str
@@ -51,12 +59,22 @@ class FormField(BaseModel):
     limit: FieldLimit | None = None
     help: str | None = None
     locator: str  # CSS selector for the input (for radio groups: all its buttons)
-    value: str | None = None  # already filled in on Trac: option value, text, or "on"
+    # Already filled in on Trac: text, option value (several joined by commas), YYYY-MM[-DD].
+    value: str | None = None
+    parts: list[DatePart] = Field(default_factory=list)  # for dates
     visible: bool = True  # Trac hides questions that depend on another answer
 
     @property
+    def is_declaration(self) -> bool:
+        """The applicant's agreement. Trac copies the tick from the last application, but only
+        the applicant's approval of this one counts, so a copied tick means nothing."""
+        return self.type == "checkbox" and bool(
+            re.search(r"declaration|\bi (agree|confirm|declare|consent)\b", self.label, re.I)
+        )
+
+    @property
     def prefilled(self) -> bool:
-        return bool(self.value)
+        return bool(self.value) and not self.is_declaration
 
     def option(self, label: str) -> FieldOption | None:
         wanted = _clean(label).casefold()
@@ -111,6 +129,33 @@ def _hidden(node: Tag) -> bool:
     )
 
 
+_NOTHING = {None, "", "Null"}  # the values of "Please select..."
+
+
+def _chosen(select: Tag) -> str | None:
+    option = select.find("option", selected=True)
+    value = option.get("value") if option else None
+    return None if value in _NOTHING else value
+
+
+def _date_parts(block: Tag) -> list[DatePart]:
+    if FORM.date_class not in (block.get("class") or []):
+        return []
+    out = []
+    for select in block.find_all("select"):
+        name = str(select.get("id") or "").rpartition(".")[2]
+        if name in ("day", "month", "year"):
+            values = [o.get("value") for o in select.find_all("option")]
+            out.append(
+                DatePart(
+                    name=name,
+                    locator=_attr("id", str(select["id"])),
+                    values=[v for v in values if v not in _NOTHING],
+                )
+            )
+    return out
+
+
 def read_field(block: Tag) -> FormField | None:
     """One block, or None if there is nothing in it to answer."""
     controls = [
@@ -126,21 +171,28 @@ def read_field(block: Tag) -> FormField | None:
     label = _label_text(block.select_one(FORM.label))
     options: list[FieldOption] = []
     value: str | None = None
-    if kind == "select":
+    parts = _date_parts(block)
+    if parts:
+        kind = "date"
+        chosen = {p.name: _chosen(block.select_one(p.locator)) for p in parts}
+        if all(chosen.values()):
+            order = [n for n in ("year", "month", "day") if n in chosen]
+            value = "-".join(chosen[n].zfill(2) for n in order)
+    elif kind == "select":
         entries = first.find_all("option")
         options = [
             FieldOption(value=o["value"], label=_clean(o.get_text()))
             for o in entries
-            if o.get("value")
+            if o.get("value") not in _NOTHING
         ]
-        chosen = next((o for o in entries if o.has_attr("selected")), None)
-        value = (chosen.get("value") or None) if chosen else None
+        value = _chosen(first)
     elif kind in ("radio", "checkbox"):
         for control in controls:
             own = block.find("label", attrs={"for": control.get("id")})
             options.append(FieldOption(value=control.get("value") or "on", label=_label_text(own)))
             if control.has_attr("checked"):
-                value = control.get("value") or "on"
+                ticked = control.get("value") or "on"
+                value = f"{value},{ticked}" if value else ticked
         if not label and options:  # a single tick box is labelled by its own text
             label = options[0].label
     elif kind == "textarea":
@@ -165,6 +217,7 @@ def read_field(block: Tag) -> FormField | None:
         if first.get("id")
         else f"{first.name}{_attr('name', name)}",
         value=value,
+        parts=parts,
         visible=not _hidden(block),
     )
 

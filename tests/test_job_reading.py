@@ -331,3 +331,28 @@ def test_capture_notices_sections_opened_in_the_page(tmp_path) -> None:
             page.wait_for_timeout(150)
     assert cap.count == 2
     assert 'id="s_container"' in sorted(tmp_path.glob("*.html"))[1].read_text(encoding="utf-8")
+
+
+def test_dates_groups_and_copied_declarations() -> None:
+    def part(name: str, options: str) -> str:
+        return f"""<label class="col-form-label visually-hidden" for="d.{name}">{name}</label>
+        <select id="d.{name}"><option value="Null"> </option>{options}</select>"""
+
+    page = f"""<main><div class="form-widget-container core-widget-datetime" id="d_container">
+    <span class="col-form-label">Start date</span><input type="hidden" id="d" value="POST">
+    {part("month", '<option value="9" selected>September</option>')}
+    {part("year", '<option value="2022" selected>2022</option>')}</div>
+    <div class="form-widget-container" id="e_container"><span class="form-label">Type</span>
+    <input type="checkbox" name="e" value="1" checked><input type="checkbox" name="e" value="2">
+    <input type="checkbox" name="e" value="3" checked></div>
+    <div class="form-widget-container" id="a_container"><label class="col-form-label" for="a">I
+    agree to the above declaration</label><input type="checkbox" id="a" name="a" value="1" checked>
+    </div></main>"""
+    date, group, agree = read_form(page).fields
+    assert (date.type, date.label, date.value) == ("date", "Start date", "2022-09")
+    assert [(p.name, p.locator, p.values) for p in date.parts] == [
+        ("month", '[id="d.month"]', ["9"]),
+        ("year", '[id="d.year"]', ["2022"]),
+    ]
+    assert group.value == "1,3" and group.prefilled
+    assert agree.is_declaration and not agree.prefilled  # Trac's copied tick doesn't count

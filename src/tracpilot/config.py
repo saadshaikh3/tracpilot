@@ -135,22 +135,37 @@ class Notifications(_Model):
 
 class Schedule(_Model):
     enabled: bool = False
-    daily_time: str = "07:30"
+    times: list[str] = Field(
+        default_factory=lambda: ["07:30", "11:30", "15:30", "19:30"], min_length=1, max_length=12
+    )
     random_offset_minutes: int = Field(default=20, ge=0, le=120)
     run_if_missed: bool = True
 
-    @field_validator("daily_time")
+    @model_validator(mode="before")
     @classmethod
-    def _hhmm(cls, v: str) -> str:
-        m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", v)
-        if not m or int(m[1]) > 23 or int(m[2]) > 59:
-            raise ValueError("daily_time must be HH:MM (24-hour)")
-        return time(int(m[1]), int(m[2])).strftime("%H:%M")
+    def _one_time(cls, data: object) -> object:
+        """Settings saved before 2026-12-23 had one "daily_time", which nothing used yet."""
+        if isinstance(data, dict) and "daily_time" in data:
+            data = {k: v for k, v in data.items() if k != "daily_time"}
+        return data
+
+    @field_validator("times")
+    @classmethod
+    def _hhmm(cls, values: list[str]) -> list[str]:
+        out = set()
+        for v in values:
+            m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", v)
+            if not m or int(m[1]) > 23 or int(m[2]) > 59:
+                raise ValueError("schedule times must be HH:MM (24-hour)")
+            out.add(time(int(m[1]), int(m[2])).strftime("%H:%M"))
+        return sorted(out)
 
 
 class Limits(_Model):
     max_drafts_per_run: int = Field(default=10, ge=0, le=100)
     max_submissions_per_run: int = Field(default=10, ge=0, le=100)
+    max_drafts_per_day: int = Field(default=10, ge=0, le=100)  # all runs together
+    max_submissions_per_day: int = Field(default=10, ge=0, le=100)
     max_search_pages: int = Field(default=5, ge=1, le=50)  # result pages per search
     min_delay_seconds: float = Field(default=2.0, ge=0.5)
     max_delay_seconds: float = Field(default=6.0, ge=0.5)

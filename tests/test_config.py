@@ -25,7 +25,7 @@ def test_defaults_match_spec() -> None:
     assert s.limits.max_drafts_per_run == 10
     assert s.limits.max_submissions_per_run == 10
     assert (s.limits.min_delay_seconds, s.limits.max_delay_seconds) == (2.0, 6.0)
-    assert s.schedule.daily_time == "07:30"
+    assert s.schedule.times == ["07:30", "11:30", "15:30", "19:30"]
     assert s.schedule.random_offset_minutes == 20
     assert s.notifications.desktop is True
     assert s.insights.critique_threshold == 3.5
@@ -101,7 +101,8 @@ def test_other_validations() -> None:
     with pytest.raises(ValidationError):
         Settings(filters=[FilterSet(name="a"), FilterSet(name="a")])
     with pytest.raises(ValidationError):
-        Settings(schedule={"daily_time": "7.30pm"})
+        Settings(schedule={"times": ["7.30pm"]})
     with pytest.raises(ValidationError):
         Settings(limits={"min_delay_seconds": 9, "max_delay_seconds": 3})
-    assert Settings(schedule={"daily_time": "7:05"}).schedule.daily_time == "07:05"
+    assert Settings(schedule={"times": ["19:00", "7:05"]}).schedule.times == ["07:05", "19:00"]
+    assert len(Settings(schedule={"daily_time": "07:30"}).schedule.times) == 4  # older file
