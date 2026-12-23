@@ -17,12 +17,12 @@ def load(path: Path) -> dict[str, str]:
     """Answers by normalised question."""
     if not path.exists():
         return {}
-    items = json.loads(path.read_text(encoding="utf-8"))
+    items = json.loads(paths.read_text(path))
     return {key(item["question"]): item["answer"] for item in items}
 
 
 def save(path: Path, question: str, answer: str) -> None:
-    items = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    items = json.loads(paths.read_text(path)) if path.exists() else []
     items = [i for i in items if key(i["question"]) != key(question)]
     items.append({"question": question, "answer": answer})
     paths.atomic_write_text(path, json.dumps(items, indent=2, ensure_ascii=False) + "\n")

@@ -368,7 +368,7 @@ def missing_items(profile: ApplicantProfile) -> list[MissingItem]:
 def load_profile(path: Path) -> ApplicantProfile | None:
     if not path.exists():
         return None
-    return ApplicantProfile.model_validate_json(path.read_text(encoding="utf-8"))
+    return ApplicantProfile.model_validate_json(paths.read_text(path))
 
 
 def save_profile(path: Path, profile: ApplicantProfile) -> Path | None:

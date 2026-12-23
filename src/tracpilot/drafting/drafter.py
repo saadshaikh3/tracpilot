@@ -105,7 +105,7 @@ def _answers_text(layout: DataLayout) -> str:
     """What the applicant has told TracPilot before, without the personal questions."""
     if not layout.answers_json.exists():
         return ""
-    items = json.loads(layout.answers_json.read_text(encoding="utf-8"))
+    items = json.loads(paths.read_text(layout.answers_json))
     return "\n\n".join(
         f"Question: {i['question']}\nAnswer: {i['answer']}"
         for i in items
@@ -153,7 +153,7 @@ def load_draft(folder: Path) -> ApplicationDraft | None:
     path = folder / "draft.json"
     if not path.exists():
         return None
-    return ApplicationDraft.model_validate_json(path.read_text(encoding="utf-8"))
+    return ApplicationDraft.model_validate_json(paths.read_text(path))
 
 
 def _assemble(

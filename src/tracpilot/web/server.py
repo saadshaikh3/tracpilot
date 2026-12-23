@@ -571,9 +571,14 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
 
     @app.get("/review/{vacancy_id}/progress")
     def progress(request: Request, vacancy_id: str) -> Response:
-        if rewrites.running == vacancy_id:
-            return show(request, "_progress.html", vacancy_id=vacancy_id)
-        return Response("", headers={"HX-Refresh": "true"})
+        # A link rather than a reload, which would lose answers being typed.
+        return show(
+            request,
+            "_progress.html",
+            vacancy_id=vacancy_id,
+            finished=rewrites.running != vacancy_id,
+            failed=vacancy_id in rewrites.errors,
+        )
 
     return app
 

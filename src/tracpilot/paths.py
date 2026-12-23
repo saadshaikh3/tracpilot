@@ -18,8 +18,11 @@ import json
 import os
 import sys
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 import platformdirs
 
@@ -242,6 +245,25 @@ def require_layout() -> DataLayout:
 # --------------------------------------------------------------------------- helpers
 
 
+T = TypeVar("T")
+
+
+def _retry_while_in_use(action: Callable[[], T]) -> T:
+    """Windows refuses to open a file while it is being replaced, and to replace one while it
+    is open. Both last milliseconds, so wait and try again for up to two seconds."""
+    for _ in range(40):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.05)
+    return action()
+
+
+def read_text(path: Path) -> str:
+    """Read a file that another part of TracPilot may be replacing."""
+    return _retry_while_in_use(lambda: path.read_text(encoding="utf-8"))
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` so readers never see a half-written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -249,7 +271,7 @@ def atomic_write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+        _retry_while_in_use(lambda: os.replace(tmp, path))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

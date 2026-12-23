@@ -185,7 +185,8 @@ def test_new_version_keeps_the_applicants_answers(browser, layout, monkeypatch) 
     result = saved(layout)
     assert result.supporting_statement.endswith("adults well.")
     assert {v.field_id for v in result.values if v.origin == "applicant"} >= {"ai"}
-    assert browser.get("/review/555/progress").headers["hx-refresh"] == "true"
+    ready = browser.get("/review/555/progress").text
+    assert "The new version is ready" in ready and "hx-get" not in ready  # stops asking
 
     def broken(*_a, **_k):
         raise base.BackendError(base.FailureKind.USAGE_LIMIT)
@@ -399,3 +400,34 @@ def test_document_text_follows_the_file(tmp_path) -> None:
     assert read_document_text(path) == "second version"
     path.unlink()
     assert read_document_text(path) is None
+
+
+def test_files_can_be_read_while_they_are_replaced(tmp_path) -> None:
+    import threading
+
+    from tracpilot import paths
+
+    path = tmp_path / "draft.json"
+    paths.atomic_write_text(path, "x" * 5000)
+    problems: list[Exception] = []
+    stop = threading.Event()
+
+    def read() -> None:
+        while not stop.is_set():
+            try:
+                assert len(paths.read_text(path)) == 5000
+            except Exception as exc:
+                problems.append(exc)
+            time.sleep(0.003)  # busier than any page, without locking the writer out
+
+    readers = [threading.Thread(target=read) for _ in range(2)]
+    for reader in readers:
+        reader.start()
+    try:
+        for letter in "abcdefghij" * 10:
+            paths.atomic_write_text(path, letter * 5000)
+    finally:
+        stop.set()
+        for reader in readers:
+            reader.join()
+    assert problems == []
