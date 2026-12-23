@@ -209,3 +209,47 @@ def test_read_form_limits_sections_and_values() -> None:
     assert (a.type, a.limit.kind, a.limit.value, a.value) == ("textarea", "words", 1500, "Hello")
     assert (b.limit.kind, b.limit.value, b.prefilled) == ("characters", 50, True)
     assert (c.type, c.locator, c.required) == ("date", 'input[name="c"]', False)
+
+
+def test_read_job_command(tmp_path, monkeypatch) -> None:
+    """The whole command, through the real sign-in code, against a simulated Trac."""
+    from contextlib import contextmanager
+
+    from typer.testing import CliRunner
+
+    from tests.browser import fixture_html, offline_page
+    from tracpilot.cli import app
+    from tracpilot.config import Limits, Settings, save_settings
+    from tracpilot.trac import session
+
+    layout = paths.DataLayout(tmp_path / "data").ensure()
+    paths.write_data_dir(layout.root)
+    quick = Limits(min_delay_seconds=0.5, max_delay_seconds=0.5)
+    save_settings(Settings(limits=quick), layout.settings_file)
+    m.save_profile(layout.profile_json, _profile())
+    advert = TRAC_ADVERT.replace("</main>", START.removeprefix("<main>"))
+
+    def trac(request):
+        if "/job-advert/123" in request.url:
+            return 200, advert
+        if "/documents" in request.url:
+            return None
+        return 200, fixture_html("trac/dashboard.html")
+
+    @contextmanager
+    def open_context(headed=False):
+        with offline_page(trac) as page:
+            yield page.context
+
+    monkeypatch.setattr(session, "open_context", open_context)
+    result = CliRunner().invoke(app, ["dev-read-job", "123"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "3 essential and 1 desirable" in result.output
+    assert "0 of 2 documents" in result.output
+    assert "3 answered from the profile" in result.output
+    assert "To ask: Do you have 12 months NHS experience?" in result.output
+    assert list(layout.applications.glob("*_123/job.json"))
+
+    advert = "<main><h2>Vacancy closed</h2></main>"
+    result = CliRunner().invoke(app, ["dev-read-job", "123"])
+    assert result.exit_code == 1 and "Couldn't read the job" in result.output

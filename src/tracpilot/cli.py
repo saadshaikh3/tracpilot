@@ -897,7 +897,7 @@ def dev_read_job(
     from tracpilot import db
     from tracpilot.profile import answers
     from tracpilot.profile.models import load_profile
-    from tracpilot.trac import job_page, start_questions
+    from tracpilot.trac import job_page, session, start_questions
     from tracpilot.trac.search import vacancy_id_from_url
     from tracpilot.trac.selectors import ADVERT_URL_TEMPLATE
 
@@ -910,13 +910,13 @@ def dev_read_job(
     url = ADVERT_URL_TEMPLATE.format(vacancy_id=vacancy_id)
     try:
         with (
-            _signed_in_trac(settings, "read a job") as nav,
+            _signed_in_trac(settings, layout, "read a job") as nav,
             db.open_db(layout.db_path) as conn,
         ):
             advert, folder, failed = job_page.fetch_job(nav, layout, conn, url)
             nav.goto(url)
             form = start_questions.read_start_form(nav.page.content())
-    except (TracUnavailable, job_page.NotAnAdvert) as exc:
+    except (TracUnavailable, session.BlockDetected, job_page.NotAnAdvert) as exc:
         err.print(f"[red]Couldn't read the job:[/] {exc}")
         raise typer.Exit(1) from None
     essential = sum(c.essential for c in advert.criteria)
