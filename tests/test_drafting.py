@@ -176,6 +176,10 @@ def test_text_checks() -> None:
 
     assert kinds("I supervised healthcare assistants and a physician's assistant in 2022.") == []
     assert kinds("As an AI assistant I can help") == ["wording"]
+    title = "employment[0].role: Assistant Anesthetist"
+    assert validate.attribution_words("I work as Assistant Anaesthetist in ICU", title) == []
+    assert validate.attribution_words("I work as Assistant Anaesthetist in ICU") != []
+    assert validate.attribution_words("Your assistant wrote this", title) == ["Your assistant"]
     assert kinds("Claude wrote this") == ["wording"]
     assert kinds("a\u200bb") == ["invisible"]
     assert kinds("From 9 to 24/7") == []

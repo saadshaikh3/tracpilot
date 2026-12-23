@@ -23,7 +23,7 @@ APPLICANT_ONLY = re.compile(
     r"|conditions or undertakings|restrictions|removed from the register|disciplin|dismiss"
     r"|relationship with|related to|disab|armed forces|care system|religio|ethnic|gender|\bsex\b"
     r"|sexual|think of yourself|marital|date of birth|national insurance|guaranteed interview"
-    r"|consent|first saw|how did you (?:learn|hear)|health",
+    r"|specialist register|consent|first saw|how did you (?:learn|hear)|health",
     re.IGNORECASE,
 )
 _FOLLOW_UP = re.compile(r"^\W*if (?:yes|so|applicable)\b", re.IGNORECASE)

@@ -21,6 +21,7 @@ ATTRIBUTION = re.compile(
     re.IGNORECASE,
 )
 _JOB_ASSISTANT = re.compile(rf"^(?:{_JOBS})['\u2019]?s?\s+assistants?$", re.IGNORECASE)
+_ASSISTANT_TITLE = re.compile(r"\bassistant\s+[a-z]+", re.IGNORECASE)
 PLACEHOLDER = re.compile(r"\[|\bTBC\b|\blorem\b|XXX|\bTBD\b|<[a-z ]+>", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:[.,:/]\d+)*")
 
@@ -38,12 +39,24 @@ def count(text: str, kind: str) -> int:
     return len(text.replace("\r\n", "\n").replace("\n", "\r\n"))
 
 
-def attribution_words(text: str) -> list[str]:
+def attribution_words(text: str, known: str = "") -> list[str]:
+    """Forbidden words, except job titles: "healthcare assistant", or one in the profile such
+    as "Assistant Anaesthetist"."""
+    titles = {_title(t) for t in _ASSISTANT_TITLE.findall(known)}
     return [
         m.group(0).strip()
         for m in ATTRIBUTION.finditer(text)
         if not _JOB_ASSISTANT.match(m.group(0).strip())
+        and not (
+            (title := _ASSISTANT_TITLE.search(text, max(m.end() - 10, 0)))
+            and title.start() < m.end()
+            and _title(title.group(0)) in titles
+        )
     ]
+
+
+def _title(text: str) -> str:
+    return " ".join(text.lower().replace("anaesth", "anesth").split())
 
 
 def _norm(text: str) -> str:
@@ -67,7 +80,7 @@ def check_text(label: str, text: str, limit: FieldLimit | None, known: str) -> l
         out.append(Problem(kind="limit", message=f"{label}: {over}"))
     if INVISIBLE.search(text):
         out.append(Problem(kind="invisible", message=f"{label}: contains invisible characters"))
-    if words := attribution_words(text):
+    if words := attribution_words(text, known):
         out.append(Problem(kind="wording", message=f"{label}: remove {', '.join(words)}"))
     if found := PLACEHOLDER.search(text):
         out.append(

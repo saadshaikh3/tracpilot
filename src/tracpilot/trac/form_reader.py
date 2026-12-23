@@ -104,7 +104,8 @@ def _label_text(node: Tag | None) -> str:
     copy = BeautifulSoup(str(node), "html.parser")
     for extra in copy.select(FORM.required_mark):
         extra.decompose()
-    return _clean(copy.get_text(" ")).removesuffix("*").strip()
+    text = _clean(copy.get_text(" "))
+    return re.sub(r" Help for .*Close help$", "", text).removesuffix("*").strip()
 
 
 def _attr(name: str, value: str) -> str:
