@@ -30,9 +30,9 @@ QUESTIONS = {
 class Browser:
     """A signed-in browser: sends the Origin header with forms, as browsers do."""
 
-    def __init__(self, layout) -> None:
+    def __init__(self, layout, trac=None) -> None:
         self.gate = server.Gate(GATE_PORT)
-        self.app = server.create_app(layout, self.gate)
+        self.app = server.create_app(layout, self.gate, trac)
         self.client = TestClient(self.app, base_url=self.gate.origin)
         self.client.get(self.gate.link)
 
@@ -384,7 +384,9 @@ def test_review_command_needs_a_data_folder_and_opens_the_browser(layout, monkey
     paths.write_data_dir(layout.root)
     opened: list[str] = []
     monkeypatch.setattr(webbrowser, "open", lambda link: opened.append(link) or True)
-    monkeypatch.setattr(server, "serve", lambda _layout, ready: ready("http://127.0.0.1:1/open"))
+    monkeypatch.setattr(
+        server, "serve", lambda _layout, ready, _trac: ready("http://127.0.0.1:1/open")
+    )
     for command in ("review", "dashboard"):
         assert CliRunner().invoke(cli.app, [command]).exit_code == 0
     assert opened == ["http://127.0.0.1:1/open"] * 2

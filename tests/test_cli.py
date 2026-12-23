@@ -54,7 +54,6 @@ def test_version() -> None:
     [
         ["run", "--dry-run"],
         ["insights"],
-        ["submit", "--id", "3"],
         ["schedule", "show"],
         ["uninstall", "--keep-data"],
         ["self-update"],

@@ -12,7 +12,7 @@ import secrets
 import socket
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from importlib.resources import files
@@ -26,16 +26,18 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from tracpilot import db
+from tracpilot import db, submission
 from tracpilot.config import load_settings
 from tracpilot.db import AppStatus, StatusSource
 from tracpilot.drafting import drafter, edit, questions, validate
 from tracpilot.drafting.backends import base
 from tracpilot.reconcile import sync
+from tracpilot.trac.session import BlockDetected
 from tracpilot.web import analytics
 
 if TYPE_CHECKING:
     from tracpilot.paths import DataLayout
+    from tracpilot.trac.session import Navigator
 
 WAITING = ("needs_input", "drafted", "approved", "failed")
 STATUS_TEXT = {
@@ -103,24 +105,31 @@ class Gate:
 
 
 @dataclass
-class Rewrites:
-    """Drafts being rewritten in the background, one at a time."""
+class Worker:
+    """Slow work on one draft at a time, in the background."""
 
     running: str | None = None
+    message: str = ""  # what it is doing now
+    results: dict[str, str] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def start(self, vacancy_id: str, work: Callable[[], None]) -> bool:
+    def say(self, message: str) -> None:
+        self.message = message
+
+    def start(self, vacancy_id: str, work: Callable[[], str | None]) -> bool:
         with self.lock:
             if self.running:
                 return False
             self.running = vacancy_id
+            self.message = ""
             self.errors.pop(vacancy_id, None)
+            self.results.pop(vacancy_id, None)
 
         def run() -> None:
             try:
-                work()
-            except (drafter.CannotDraft, base.BackendError) as exc:
+                self.results[vacancy_id] = work() or ""
+            except (drafter.CannotDraft, base.BackendError, NotSent) as exc:
                 self.errors[vacancy_id] = str(exc)
             except Exception as exc:
                 self.errors[vacancy_id] = f"Something went wrong ({type(exc).__name__})."
@@ -129,6 +138,10 @@ class Rewrites:
 
         threading.Thread(target=run, daemon=True).start()
         return True
+
+
+class NotSent(RuntimeError):
+    """Sending stopped; the message says why."""
 
 
 def to_html(text: str) -> Markup:
@@ -195,7 +208,11 @@ def _closing_note(closing: str | None) -> tuple[str, str]:
     return f"Closes {_when(closing)}", ""
 
 
-def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
+# Gives a signed-in Trac browser; gets a function that shows messages to the applicant.
+TracSession = Callable[[Callable[[str], None]], AbstractContextManager["Navigator"]]
+
+
+def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     here = Path(str(files("tracpilot.web")))
     app.mount("/static", StaticFiles(directory=here / "static"), name="static")
@@ -206,9 +223,9 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
         closing_text=lambda c: _closing_note(c)[0],
         closing_class=lambda c: _closing_note(c)[1],
     )
-    rewrites = Rewrites()
+    rewrites, sending = Worker(), Worker()
     writing = threading.Lock()  # one change to a draft at a time
-    app.state.rewrites = rewrites
+    app.state.rewrites, app.state.sending = rewrites, sending
 
     @app.middleware("http")
     async def guard(request: Request, call_next: Any) -> Response:
@@ -404,7 +421,8 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
 
     def _row(conn: Any, vacancy_id: str) -> Any:
         row = conn.execute(
-            "SELECT a.id, a.status, j.closing_date, j.advert_url FROM applications a"
+            "SELECT a.id, a.status, a.failure_reason, j.closing_date, j.advert_url"
+            " FROM applications a"
             " JOIN jobs j ON j.id = a.job_id WHERE j.trac_ref = ? ORDER BY a.id DESC",
             (vacancy_id,),
         ).fetchone()
@@ -446,6 +464,8 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
             version=edit.version,
             running=rewrites.running,
             error=rewrites.errors.get(vacancy_id),
+            sending=sending,
+            can_send=trac is not None and space.form.application_id is not None,
             count=validate.count,
             editable=row["status"] in drafter.EDITABLE,
             done=done,
@@ -458,6 +478,8 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
         with writing, db.open_db(layout.db_path) as conn:
             if rewrites.running == vacancy_id:
                 raise edit.NotAllowed("This draft is being rewritten. Wait for it to finish.")
+            if sending.running == vacancy_id:
+                raise edit.NotAllowed("This application is being sent. Wait for it to finish.")
             if _row(conn, vacancy_id)["status"] not in drafter.EDITABLE:
                 raise edit.NotAllowed("This application has already been sent.")
             space = edit.open_draft(layout, conn, vacancy_id)
@@ -493,6 +515,14 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
                     done += 1
             return done
 
+        def start_sending() -> None:
+            if trac is None:
+                raise edit.NotAllowed("Sending isn't available here.")
+            if rewrites.running == vacancy_id:
+                raise edit.NotAllowed("This draft is being rewritten. Wait for it to finish.")
+            if not sending.start(vacancy_id, lambda: _send(vacancy_id)):
+                raise edit.NotAllowed("Another application is being sent. Try again soon.")
+
         try:
             if action == "save":
                 with _change(vacancy_id) as space:
@@ -524,7 +554,13 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
                     raise edit.NotAllowed("Tick the box to say the application is true.")
                 with _change(vacancy_id) as space:
                     edit.approve(space, text("version"))
+                if form.get("then") == "send":
+                    start_sending()
+                    return back(page)
                 return back(page, "Approved. Nothing has been sent yet.")
+            if action == "send":
+                start_sending()
+                return back(page)
             if action in ("skip", "reject", "restore"):
                 with _change(vacancy_id) as space:
                     if action == "restore":
@@ -552,6 +588,33 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
             return back(page, str(exc), bad=True)
         return Response("Not found", 404)
 
+    def _send(vacancy_id: str) -> str:
+        settings = load_settings(layout.settings_file)
+        with db.open_db(layout.db_path) as conn:
+            if _row(conn, vacancy_id)["status"] != "approved":
+                raise NotSent("Approve this application first.")
+            if not submission.left_for_now(conn, settings):
+                raise NotSent("You have reached your limit of applications for today.")
+            sending.say("Opening Trac. This can take a minute.")
+            try:
+                with trac(sending.say) as nav:
+                    outcome = submission.submit_one(
+                        nav,
+                        layout,
+                        conn,
+                        vacancy_id,
+                        sending.say,
+                        send=True,
+                        wait_seconds=settings.trac_browser.security_check_wait_minutes * 60,
+                    )
+            except RuntimeError as exc:  # no sign-in, or a page TracPilot doesn't know
+                raise NotSent(str(exc)) from exc
+            except BlockDetected as exc:
+                raise NotSent(str(exc)) from exc
+        if outcome.result != "sent":
+            raise NotSent(outcome.message)
+        return outcome.message
+
     def _rewrite(vacancy_id: str, note: str) -> None:
         settings = load_settings(layout.settings_file)
         with db.open_db(layout.db_path) as conn:
@@ -568,6 +631,15 @@ def create_app(layout: DataLayout, gate: Gate) -> FastAPI:
                 on_usage=lambda g: db.record_usage(conn, g, "redraft"),
             )
             drafter.save_draft(layout, conn, draft)
+
+    @app.get("/review/{vacancy_id}/sending")
+    def sending_progress(request: Request, vacancy_id: str) -> Response:
+        return show(
+            request,
+            "_sending.html",
+            vacancy_id=vacancy_id,
+            sending=sending,
+        )
 
     @app.get("/review/{vacancy_id}/progress")
     def progress(request: Request, vacancy_id: str) -> Response:
@@ -590,7 +662,9 @@ def free_port() -> socket.socket:
     return sock
 
 
-def serve(layout: DataLayout, on_ready: Callable[[str], None]) -> None:
+def serve(
+    layout: DataLayout, on_ready: Callable[[str], None], trac: TracSession | None = None
+) -> None:
     """Run the app until Ctrl+C. ``on_ready`` gets the one-time link."""
     import uvicorn
 
@@ -599,7 +673,7 @@ def serve(layout: DataLayout, on_ready: Callable[[str], None]) -> None:
     with db.open_db(layout.db_path) as conn:
         sync.sync_from_imports(layout, conn)
     server = uvicorn.Server(
-        uvicorn.Config(create_app(layout, gate), log_level="warning", access_log=False)
+        uvicorn.Config(create_app(layout, gate, trac), log_level="warning", access_log=False)
     )
     opener = threading.Timer(0.8, on_ready, [gate.link])
     opener.daemon = True

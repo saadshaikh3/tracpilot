@@ -243,6 +243,20 @@ class ApplicationFormSelectors:
     open_button_for: str = "input[type='button'][id$='.Edit_Fieldset_{name}']"
     row: str = ".list-group-item"
     row_caption: str = ".field-caption"
+    # The open section is a form of its own; its row says whether Trac has all it needs.
+    edit_form: str = "#EditAppFieldset"
+    save_button: str = "#EditAppFieldset\\.Submit"
+    field_error: str = ".invalid-feedback:not(.hide)"
+    row_complete: str = "fieldset-complete"
+    complete_buttons: str = "input[type='button'][id*='.Complete_Section_']"
+    # Opens one more step (Trac calls it "OpenSubmitApplication") that hasn't been seen yet.
+    submit_button: str = "input[type='button'][id$='.SubmitEntireApp']"
+    # Placeholder wording. Only ends the wait: the summary page decides if it was sent.
+    sent_text: re.Pattern[str] = re.compile(
+        r"application (?:has been |was )?(?:successfully )?submitted"
+        r"|thank you for (?:applying|your application|submitting)",
+        re.IGNORECASE,
+    )
 
 
 APPLICATION_FORM = ApplicationFormSelectors()

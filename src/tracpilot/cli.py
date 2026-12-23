@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
 from enum import StrEnum
@@ -301,7 +302,11 @@ class TracUnavailable(RuntimeError):
 
 @contextmanager
 def _signed_in_trac(
-    settings: Settings, layout: paths.DataLayout | None, note: str, headed: bool | None = None
+    settings: Settings,
+    layout: paths.DataLayout | None,
+    note: str,
+    headed: bool | None = None,
+    notify: Callable[[str], None] | None = None,
 ):
     """A browser signed in to Trac with the keychain credentials; yields a Navigator."""
     from playwright.sync_api import Error as BrowserError
@@ -313,7 +318,7 @@ def _signed_in_trac(
     with session.open_context(headed=headed) as context:
         page = session.first_page(context)
         nav = session.Navigator.for_run(
-            page, settings, headed=headed, notify=console.print, on_event=record
+            page, settings, headed=headed, notify=notify or console.print, on_event=record
         )
         try:
             session.ensure_logged_in(nav)
@@ -629,7 +634,11 @@ def review() -> None:
         if not webbrowser.open(link):
             console.print(f"Open this link yourself (it works once): {link}", soft_wrap=True)
 
-    server.serve(layout, ready)
+    def trac(notify: Callable[[str], None]):
+        settings = load_settings(layout.settings_file)
+        return _signed_in_trac(settings, layout, "tracpilot review", notify=notify)
+
+    server.serve(layout, ready, trac)
 
 
 @app.command("dashboard", hidden=True)
@@ -741,10 +750,57 @@ def insights() -> None:
 
 @app.command()
 def submit(
-    app_id: int | None = typer.Option(None, "--id", help="Submit only this application."),
+    job: str | None = typer.Option(
+        None,
+        "--id",
+        help="Only this job: its vacancy number, as shown in the review page's address.",
+    ),
+    fill_only: bool = typer.Option(
+        False, "--fill-only", help="Fill in and save the form on Trac, but don't submit it."
+    ),
 ) -> None:
     """Submit all approved drafts."""
-    _not_built("submit", 7, "submission")
+    from tracpilot import submission
+    from tracpilot.trac import session
+
+    layout = _layout_or_exit()
+    settings = load_settings(layout.settings_file)
+    with db.open_db(layout.db_path) as conn:
+        ready = [r for r in submission.approved_applications(conn) if job in (None, r["trac_ref"])]
+        if not ready:
+            err.print(
+                f"Job {job} isn't approved." if job else "No approved applications.",
+                "Approve it in `tracpilot review` first.",
+            )
+            raise typer.Exit(1)
+        left = submission.left_for_now(conn, settings)
+        if not fill_only and len(ready) > left:
+            console.print(f"[yellow]Only {left} more can be sent now (your daily limit).[/]")
+            ready = ready[:left]
+            if not ready:
+                raise typer.Exit(1)
+        problems = 0
+        try:
+            with _signed_in_trac(settings, layout, "tracpilot submit") as nav:
+                for row in ready:
+                    console.print(f"[bold]{row['title']}[/], {row['trust']}")
+                    outcome = submission.submit_one(
+                        nav,
+                        layout,
+                        conn,
+                        row["trac_ref"],
+                        lambda m: console.print(f"  {m}"),
+                        send=not fill_only,
+                        wait_seconds=settings.trac_browser.security_check_wait_minutes * 60,
+                    )
+                    good = outcome.result in ("sent", "filled")
+                    problems += not good
+                    console.print(f"  [{'green' if good else 'red'}]{outcome.message}[/]")
+        except (TracUnavailable, session.BlockDetected) as exc:
+            err.print(f"[red]Stopped:[/] {exc}")
+            raise typer.Exit(1) from None
+    if problems:
+        raise typer.Exit(1)
 
 
 def _trac_context() -> tuple[Settings, paths.DataLayout | None]:

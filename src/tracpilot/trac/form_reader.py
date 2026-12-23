@@ -87,6 +87,7 @@ class FormSection(BaseModel):
 
 
 class FormSchema(BaseModel):
+    application_id: str | None = None  # the draft on Trac this was read from
     sections: list[FormSection] = Field(default_factory=list)
 
     @property
@@ -279,7 +280,7 @@ def section_names(html: str) -> list[tuple[str, str]]:
     return out
 
 
-def _wait_until_open(page, before: str, seconds: float, steady: float) -> bool:
+def wait_until_open(page, before: str, seconds: float, steady: float) -> bool:
     deadline = time.monotonic() + seconds
     last, since = before, time.monotonic()
     while time.monotonic() < deadline:
@@ -313,7 +314,7 @@ def walk_application(
         raise FormNotShown(
             "Trac didn't show a form to fill in. Is this a draft whose application was launched?"
         )
-    schema, failed = FormSchema(), []
+    schema, failed = FormSchema(application_id=application_id), []
     for index, (name, title) in enumerate(sections):
         if index:
             nav.goto(url)
@@ -321,7 +322,7 @@ def walk_application(
         before = page_state(nav.page)
         nav.pause()
         nav.page.locator(APPLICATION_FORM.open_button_for.format(name=name)).click()
-        if not _wait_until_open(nav.page, before, wait_seconds, steady_seconds):
+        if not wait_until_open(nav.page, before, wait_seconds, steady_seconds):
             failed.append(title)
             continue
         nav.settle(paused=True)

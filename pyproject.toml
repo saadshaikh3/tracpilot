@@ -60,3 +60,4 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 "src/tracpilot/cli.py" = ["B008"]
 # Fixtures imported from another test file look like redefinitions.
 "tests/test_web.py" = ["F811"]
+"tests/test_submission.py" = ["F811"]

@@ -1,0 +1,9 @@
+{% if sending.running == vacancy_id %}
+<div class="notice" role="status" hx-get="/review/{{ vacancy_id }}/sending" hx-trigger="every 3s" hx-swap="outerHTML">
+<strong>Sending to Trac.</strong> {{ sending.message }}
+</div>
+{% elif vacancy_id in sending.errors %}
+<div class="notice bad" role="alert"><strong>Not sent.</strong> {{ sending.errors[vacancy_id] }} <a href="/review/{{ vacancy_id }}">Reload this page</a></div>
+{% elif vacancy_id in sending.results %}
+<div class="notice good" role="status"><strong>{{ sending.results[vacancy_id] }}</strong> <a href="/review/{{ vacancy_id }}">Reload this page</a></div>
+{% endif %}

@@ -18,6 +18,8 @@
 <span class="{{ row.closing_date|closing_class }}">{{ row.closing_date|closing_text }}</span></p>
 
 {% if running == job.vacancy_id %}{% with vacancy_id = job.vacancy_id %}{% include "_progress.html" %}{% endwith %}{% endif %}
+{% with vacancy_id = job.vacancy_id %}{% include "_sending.html" %}{% endwith %}
+{% if row.status == "failed" and row.failure_reason and job.vacancy_id not in sending.errors %}<p class="notice bad">The last attempt to send this stopped: {{ row.failure_reason }}</p>{% endif %}
 {% if error %}<p class="notice bad" role="alert">The new version couldn't be written: {{ error }}</p>{% endif %}
 
 <div class="split">
@@ -91,6 +93,11 @@
   {% if row.status == "approved" %}
     <h2>Approved</h2>
     <p>You approved this on {{ draft.approved_at|when }}. Changing it means approving it again.</p>
+    {% if can_send %}
+    <form method="post" action="/review/{{ job.vacancy_id }}/send">
+    <p>TracPilot opens Trac in its own window, fills in the form and shows you the last step. You press Trac's final button yourself.</p>
+    <button class="primary"{% if sending.running %} disabled{% endif %}>Send this application</button></form>
+    {% else %}<p>It can't be sent from here yet, because no application has been started on Trac for this job.</p>{% endif %}
   {% elif row.status in ("skipped", "draft_rejected") %}
     <form method="post" action="/review/{{ job.vacancy_id }}/restore"><button>Put back in the queue</button></form>
   {% elif blockers %}
@@ -102,6 +109,7 @@
       <input type="hidden" name="version" value="{{ version(draft) }}">
       <label class="choice"><input type="checkbox" name="agree" value="yes" required> I have read the whole application, including the answers copied by Trac, and everything in it is true.{% for d in space.declarations %} {{ d.label }}{% if not d.label.endswith(".") %}.{% endif %}{% endfor %}</label>
       <button class="primary">Approve</button>
+      {% if can_send %}<button name="then" value="send"{% if sending.running %} disabled{% endif %}>Approve and send now</button>{% endif %}
     </form>
   {% endif %}
   {% if row.status not in ("skipped", "draft_rejected") %}

@@ -329,7 +329,9 @@ Rules:
 - No external CDN assets; everything is served locally.
 - The reviewer model's critique (§10.4) is shown beside each draft: scores, issues and suggested fixes, with a button to apply a suggested fix.
 
-**Built 2026-12-23:** the link works once and is exchanged for a strict same-site cookie; every request is checked for the right address, cookie and origin. A draft can be approved only when its form was read from Trac, no question is open, no hard check fails, every unsupported claim was confirmed or removed, and the applicant ticks that it is all true (this includes the form's own declaration). Any later change withdraws the approval. "Approve and submit now" comes with Phase 7, and the critique with Phase 8.
+**Sending, built 2026-12-23 (Phase 7):** each section is opened and compared with what was approved; only missing answers are filled in, and anything else that differs withdraws the approval and goes back to the review page. "Submit application" opens another step on Trac ("OpenSubmitApplication") that hasn't been seen yet, so TracPilot opens it, keeps the page for `selectors.py`, and the person at the window presses the last button. The application counts as sent only when Trac's summary page says so.
+
+**Built 2026-12-23:** the link works once and is exchanged for a strict same-site cookie; every request is checked for the right address, cookie and origin. A draft can be approved only when its form was read from Trac, no question is open, no hard check fails, every unsupported claim was confirmed or removed, and the applicant ticks that it is all true (this includes the form's own declaration). Any later change withdraws the approval. The critique comes with Phase 8.
 
 ### 10.2 Dashboard
 A home page the applicant actually wants to open:

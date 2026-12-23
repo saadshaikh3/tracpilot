@@ -18,10 +18,10 @@ document.querySelectorAll(".counter").forEach((counter) => {
 const edit = document.getElementById("edit");
 if (edit) {
   let changed = false;
-  const approve = document.querySelector("#approve button");
+  const approve = document.querySelectorAll("#approve button");
   edit.addEventListener("input", () => {
     changed = true;
-    if (approve) { approve.disabled = true; approve.textContent = "Save your changes first"; }
+    approve.forEach((button) => { button.disabled = true; button.textContent = "Save your changes first"; });
   });
   document.addEventListener("submit", (event) => { if (event.target === edit) changed = false; });
   window.addEventListener("beforeunload", (event) => { if (changed) event.preventDefault(); });
