@@ -16,7 +16,10 @@ from typing import Any
 
 from tracpilot.drafting.backends.base import BackendError, FailureKind, Generation
 
-DEFAULT_TIMEOUT_SECONDS = 600
+DEFAULT_TIMEOUT_SECONDS = 1200
+# Claude Code's own default can think for over ten minutes about one draft (seen 2026-12-27).
+# Medium wrote the same draft in about a minute.
+EFFORT = "medium"
 
 _PATTERNS: list[tuple[FailureKind, tuple[str, ...]]] = [
     (
@@ -83,6 +86,8 @@ class ClaudeCodeBackend:
             "json",
             "--model",
             model,
+            "--effort",
+            EFFORT,
             "--tools",
             "",
             "--strict-mcp-config",
@@ -112,7 +117,9 @@ class ClaudeCodeBackend:
                     timeout=self.timeout_seconds,
                 )
             except subprocess.TimeoutExpired as exc:
-                raise BackendError(FailureKind.OTHER, "Claude Code took too long") from exc
+                raise BackendError(
+                    FailureKind.OTHER, "Claude Code took too long; try again"
+                ) from exc
             except OSError as exc:
                 raise BackendError(FailureKind.NOT_INSTALLED, str(exc)) from exc
         return parse_output(proc.returncode, proc.stdout or "", proc.stderr or "", model)

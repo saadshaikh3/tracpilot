@@ -159,6 +159,7 @@ def test_command_has_no_tools_and_runs_in_empty_dir(monkeypatch, tmp_path) -> No
     assert gen.data == {"city": "Paris"}
     assert cmd[0] == "C:/bin/claude.exe" and "-p" in cmd
     assert cmd[cmd.index("--tools") + 1] == ""
+    assert cmd[cmd.index("--effort") + 1] == "medium"  # the default can take over 10 minutes
     assert "--strict-mcp-config" in cmd and "--no-session-persistence" in cmd
     assert cmd[cmd.index("--model") + 1] == "claude-sonnet-5-5"
     assert json.loads(cmd[cmd.index("--json-schema") + 1]) == SCHEMA

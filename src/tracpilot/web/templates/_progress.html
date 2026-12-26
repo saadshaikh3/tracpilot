@@ -2,6 +2,6 @@
 <div class="notice {{ "bad" if failed else "good" }}" role="status">{{ "The new version couldn't be written." if failed else "The new version is ready." }} <a href="/review/{{ vacancy_id }}">{{ "See why" if failed else "Show it" }}</a></div>
 {% else %}
 <div class="notice" role="status" hx-get="/review/{{ vacancy_id }}/progress" hx-trigger="every 4s" hx-swap="outerHTML">
-Writing a new version. This usually takes 3 to 8 minutes. A link appears here when it's ready.
+Writing a new version. This usually takes 3 to 10 minutes. This page updates by itself, and a link appears here when it's ready.
 </div>
 {% endif %}

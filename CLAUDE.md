@@ -183,6 +183,8 @@ All Claude calls (CV import, drafting, regeneration) go through one `DraftingBac
 - Map the CLI's error categories (authentication failed, rate limit, billing/usage limit) to clear messages. On a usage limit, keep the jobs as `new` for the next run and say so in the notification; don't fail the whole run.
 - Scheduled runs must find `claude`: store its absolute path in config during setup.
 
+- **Found 2026-12-27:** without `--effort`, Claude Code uses its own default and one draft ran past ten minutes. TracPilot always passes `--effort medium` (the same draft took about a minute) and allows 20 minutes per request.
+
 **`anthropic_api` backend**
 - Anthropic Python SDK, key read from the keychain at call time, structured output via tool use / JSON schema, prompt caching on the profile and examples to keep costs down, and a configurable monthly spend cap tracked from token counts.
 
