@@ -215,6 +215,8 @@ Ask Claude for JSON matching `ApplicationDraft` (§8.4): a value for every form 
 
 System prompt must say, in substance: use UK English and NHS terminology; write in the first person as the applicant; use only facts from the provided profile, CV and past applications; never invent anything; when a required fact is missing, leave the field empty and add a question to `missing_info`; respect the word or character limit for each field exactly; don't copy past applications word for word, adapt them to this job.
 
+**Decided 2026-12-27:** the drafter is the applicant's advocate. It makes the strongest honest case: it uses the person specification's own terms (for shortlisters and screening software), connects related experience to each criterion, and leads with the nearest real evidence where there is a gap. Facts are never invented or enlarged (§1.2); a criterion with nothing close is left out of the statement and shown to the applicant as not evidenced. Optional questions (those not on the form) come in one round of at most 3, in the first version only; later versions add none, and a question raised in one application isn't raised in another. They never stop approval. The form's own required questions still do. The limits are enforced in code. The reviewer suggests what the writer can fix now, never "ask the applicant". A revision edits the earlier version, and if unsupported statements remain after it, one more pass corrects only those.
+
 ### 7.4 Validation (before a draft can be approved)
 - Every required form field has a value or is listed in `missing_info`.
 - Each field is within its limit (count words and characters the same way the form does).

@@ -146,6 +146,8 @@ def test_an_unsupported_claim_needs_the_applicant(browser, layout) -> None:
 
 def test_dismissing_and_answering_extra_questions(browser, layout) -> None:
     extra = [{"field_id": None, "question": q} for q in ("Any ultrasound training?", "ATLS?")]
+    # Only a first version asks these, and the browser fixture has already made one.
+    next(layout.applications.glob("*_555/draft.json")).unlink()
     draft(layout, Model(output("I treated adults.", missing_info=extra)))
     required = "Do you have any criminal convictions?"
     assert "requires an answer" in browser.post("/review/555/dismiss", {"question": required}).text

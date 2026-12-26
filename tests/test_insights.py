@@ -64,9 +64,22 @@ def test_reviewers_words_never_become_facts(layout) -> None:
     assert written.draft.supporting_statement == GOOD
 
 
+def test_a_mistake_in_the_revision_is_corrected_too(layout) -> None:
+    longer = "I treated acutely unwell adults every day since 2022."
+    wrong = [{"quote": "every day", "why": "The facts don't say how often."}]
+    written, model = write(
+        layout, output("I am keen."), critique(2), output(longer), critique(4, wrong),
+        output(GOOD), critique(4),
+    )  # fmt: skip
+    assert written.draft.supporting_statement == GOOD and not written.draft.review.unsupported
+    assert "I am keen." in model.asked[2]  # each revision edits the one before
+    assert longer in model.asked[4] and "how often" in model.asked[4]
+    assert "Start with an example." not in model.asked[4]  # corrections only
+
+
 def test_unsupported_statement_blocks_approval_until_checked(layout) -> None:
     wrong = [{"quote": "treated acutely unwell adults", "why": "The profile says assisted."}]
-    write(layout, output(GOOD), critique(4, wrong), output(GOOD), critique(4, wrong))
+    write(layout, *[output(GOOD), critique(4, wrong)] * 3)
     browser = Browser(layout)
     answer_all(browser)
     page = browser.get("/review/555").text

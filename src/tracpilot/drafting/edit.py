@@ -200,7 +200,7 @@ def blockers(space: Workspace) -> list[str]:
     out = []
     if not space.draft.form_was_read:
         out.append("The application form for this job hasn't been read from Trac yet.")
-    if n := len(space.draft.missing_info):
+    if n := len(space.draft.required_questions):
         out.append(f"{n} question{'s' if n > 1 else ''} still to answer.")
     out += [p.message for p in space.draft.problems if p.hard]
     return out

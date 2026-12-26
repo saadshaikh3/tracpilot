@@ -117,5 +117,14 @@ class ApplicationDraft(BaseModel):
         return len(self.supporting_statement.split())
 
     @property
+    def required_questions(self) -> list[MissingInfo]:
+        """The form's own questions. The others could only make the statement stronger."""
+        return [m for m in self.missing_info if m.field_id is not None]
+
+    @property
+    def optional_questions(self) -> list[MissingInfo]:
+        return [m for m in self.missing_info if m.field_id is None]
+
+    @property
     def needs_input(self) -> bool:
-        return bool(self.missing_info) or any(p.hard for p in self.problems)
+        return bool(self.required_questions) or any(p.hard for p in self.problems)

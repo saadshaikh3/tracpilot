@@ -9,7 +9,7 @@ from tracpilot import db, paths
 from tracpilot.config import Settings, WritingPreferences
 from tracpilot.drafting import drafter, edit, past_answers, prompts, questions, retrieval, validate
 from tracpilot.drafting.backends.base import Generation
-from tracpilot.drafting.models import Claim
+from tracpilot.drafting.models import ApplicationDraft, Claim, MissingInfo
 from tracpilot.profile import answers
 from tracpilot.profile import models as m
 from tracpilot.trac.form_reader import FieldLimit, FieldOption, FormField, FormSchema, FormSection
@@ -328,3 +328,47 @@ def test_a_corrected_past_answer_is_the_one_used_later(layout) -> None:
         edit.set_value(space, "conv", "Yes")
         space.save()
         assert answers.load(layout.answers_json)[answers.key(value.label)] == "Yes"
+
+
+GOOD = "I treated acutely unwell adults."
+
+
+def optional(*asked: str) -> list[dict]:
+    return [{"field_id": None, "question": q} for q in asked]
+
+
+def test_optional_questions_are_asked_in_one_short_round(layout) -> None:
+    for question in ("Do you have any criminal convictions?", "Are you subject to a fitness to "
+                     "practise investigation?"):  # fmt: skip
+        answers.save(layout.answers_json, question, "No")
+    _, folder, _ = draft(
+        layout, Model(output(GOOD, missing_info=optional("One?", "Two?", "Three?", "Four?")))
+    )
+    first = drafter.load_draft(folder)
+    assert [m.question for m in first.optional_questions] == ["One?", "Two?", "Three?"]
+    # A later version may not add any, whatever the model returns.
+    model = Model(output(GOOD, missing_info=optional("Five?")))
+    second, _, _ = draft(layout, model)
+    assert [m.question for m in second.optional_questions] == ["One?", "Two?", "Three?"]
+    assert "<no_more_questions>" in model.asked[0]
+
+
+def test_optional_questions_dont_hold_up_an_application() -> None:
+    made = ApplicationDraft(vacancy_id="1", job_title="x", missing_info=optional("One?"))
+    assert not made.needs_input
+    made.missing_info.append(MissingInfo(field_id="conv", question="Convictions?"))
+    assert made.needs_input
+
+
+def test_a_question_from_another_application_isnt_asked_again(layout) -> None:
+    other = layout.applications / "x_777"
+    other.mkdir()
+    was = ApplicationDraft(
+        vacancy_id="777", job_title="x", missing_info=optional("One?"), dismissed=["Two?"]
+    )
+    (other / "draft.json").write_text(was.model_dump_json(), "utf-8")
+    model = Model(output(GOOD, missing_info=optional("One?", "two", "Three?")))
+    result, _, _ = draft(layout, model)
+    assert [m.question for m in result.optional_questions] == ["Three?"]
+    assert "- One?\n- Two?" in model.asked[0] or "- Two?\n- One?" in model.asked[0]
+    assert "<no_more_questions>" not in model.asked[0]

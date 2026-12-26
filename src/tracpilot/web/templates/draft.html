@@ -48,14 +48,14 @@
 <section aria-label="Your application">
 {% if draft.missing_info and editable %}
   <h2>Questions for you ({{ draft.missing_info|length }})</h2>
-  <p class="muted">Answers are saved on this computer and reused, so you're asked only once.</p>
+  <p class="muted">Answers are saved on this computer and reused, so you're asked only once.{% if draft.optional_questions %} Questions marked optional could strengthen the statement; you can approve without answering them.{% endif %}</p>
   <form method="post" action="/review/{{ job.vacancy_id }}/answers" class="questions">
   {% for m in draft.missing_info %}
     {% set item = items.get(m.field_id) %}
     <div class="question">
       <input type="hidden" name="n" value="{{ loop.index }}">
       <input type="hidden" name="question:{{ loop.index }}" value="{{ m.question }}">
-      <label for="answer:{{ loop.index }}">{{ m.question }}</label>
+      <label for="answer:{{ loop.index }}">{{ m.question }}{% if not m.field_id %} <span class="muted">(optional)</span>{% endif %}</label>
       {% if item and is_ai_question(item) %}<p class="muted">Only you can answer this one. TracPilot never fills it in, and won't reuse your answer.</p>{% endif %}
       {{ answer_input(item, "answer:" ~ loop.index) }}
       {% if not (item and item.required) %}<button class="link" formaction="/review/{{ job.vacancy_id }}/dismiss" name="question" value="{{ m.question }}">Doesn't apply</button>{% endif %}

@@ -10,7 +10,13 @@ from typing import TYPE_CHECKING
 from tracpilot import db, paths
 from tracpilot.drafting import past_answers, prompts, questions, retrieval, validate
 from tracpilot.drafting.backends.base import generate_validated
-from tracpilot.drafting.models import ApplicationDraft, DraftOutput, FieldValue, Problem
+from tracpilot.drafting.models import (
+    ApplicationDraft,
+    DraftOutput,
+    FieldValue,
+    MissingInfo,
+    Problem,
+)
 from tracpilot.profile import answers as saved_answers
 from tracpilot.profile.cv_import import read_document_text
 from tracpilot.profile.models import load_profile
@@ -222,6 +228,29 @@ def _assemble(
     return draft, fixable
 
 
+def _asked_elsewhere(layout: DataLayout, vacancy_id: str) -> list[str]:
+    """Optional questions other applications have raised, answered or not."""
+    asked: dict[str, None] = {}
+    for path in sorted(layout.applications.glob("*/draft.json")):
+        other = load_draft(path.parent)
+        if other and other.vacancy_id != vacancy_id:
+            asked.update(dict.fromkeys(other.dismissed))
+            asked.update(dict.fromkeys(m.question for m in other.optional_questions))
+    return list(asked)
+
+
+def _optional_questions(
+    draft: ApplicationDraft, before: ApplicationDraft | None, asked: list[str]
+) -> list[MissingInfo]:
+    """One short round per application, whatever the model returns: a later version keeps what
+    is still open and adds nothing."""
+    if before:
+        return [m for m in before.optional_questions if m.question not in before.dismissed]
+    known = {saved_answers.key(q) for q in asked}
+    new = [m for m in draft.optional_questions if saved_answers.key(m.question) not in known]
+    return new[: prompts.MAX_OPTIONAL_QUESTIONS]
+
+
 def draft_application(
     backend: DraftingBackend,
     layout: DataLayout,
@@ -231,6 +260,7 @@ def draft_application(
     *,
     note: str = "",
     wishes: list[str] | None = None,
+    earlier: str = "",
     on_usage: Callable[[Generation], None] | None = None,
 ) -> ApplicationDraft:
     job = load_job(layout, vacancy_id)
@@ -252,6 +282,7 @@ def draft_application(
         plan.to_draft = [f for f in plan.to_draft if f.id not in own]
     dismissed = before.dismissed if before else []
     plan.missing = [m for m in plan.missing if m.question not in dismissed]
+    asked = list(dict.fromkeys([*dismissed, *_asked_elsewhere(layout, vacancy_id)]))
     box = questions.statement_field(form)
     prompt = prompts.user_prompt(
         profile=material.profile,
@@ -263,8 +294,10 @@ def draft_application(
         writing=settings.writing,
         playbook=layout.playbook.read_text(encoding="utf-8") if layout.playbook.exists() else "",
         note=note,
-        not_again=dismissed,
+        not_again=asked,
+        may_ask=before is None,
         wishes=wishes,
+        earlier=earlier,
     )
     facts = f"{material.facts}\n{note}"
     known = f"{facts}\n{job.text}"
@@ -296,6 +329,7 @@ def draft_application(
         revised, left = _assemble(form, plan, second, facts, known, job)
         if len(left) <= len(fixable):
             draft = revised
+    draft.missing_info = draft.required_questions + _optional_questions(draft, before, asked)
     draft.form_was_read = was_read
     draft.dismissed = dismissed
     draft.examples_used = [e.folder for e in material.examples]
