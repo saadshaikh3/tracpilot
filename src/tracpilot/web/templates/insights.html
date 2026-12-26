@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Insights{% endblock %}
+{% block body %}
+<h1>Insights</h1>
+<p class="muted">Short guidance learned from your past applications. It shapes how new drafts are written, never what they claim.</p>
+
+{% if book.suggestions %}
+<h2>Suggested changes to your own items</h2>
+{% for s in book.suggestions %}
+{% set item = items.get(s.item_id) %}
+<div class="notice">
+<p>{% if s.action == "remove" %}Remove: {{ item.text }}{% else %}{{ item.text }}<br><strong>Change to:</strong> {{ s.text }}{% endif %}</p>
+{% if s.why %}<p class="muted">{{ s.why }}</p>{% endif %}
+<form method="post" action="/insights/suggestion" class="row"><input type="hidden" name="id" value="{{ s.id }}">
+<button name="accept" value="yes">Use it</button><button name="accept" value="no" class="quiet">Keep mine</button></form>
+</div>
+{% endfor %}{% endif %}
+
+<h2>Playbook{% if book.version %} <span class="muted">version {{ book.version }}</span>{% endif %}</h2>
+{% if not book["items"] %}<p class="muted">Empty so far. It fills up as applications get answers and drafts are reviewed.</p>{% endif %}
+{% for item in book["items"] %}
+<div class="panel item">
+<form method="post" action="/insights/edit">
+<input type="hidden" name="id" value="{{ item.id }}">
+<label for="item-{{ item.id }}" class="muted">{% if item.by_applicant %}Yours{% else %}From {{ basis[item.basis] }}{% endif %}{% if item.evidence %}, {{ item.evidence|length }} applications, {{ item.confidence }} confidence{% endif %}{% if item.pinned %}. Pinned{% endif %}</label>
+<textarea id="item-{{ item.id }}" name="text" rows="2" maxlength="300">{{ item.text }}</textarea>
+<div class="row"><button>Save</button>
+<button class="quiet" formaction="/insights/{{ "unpin" if item.pinned else "pin" }}">{{ "Unpin" if item.pinned else "Pin" }}</button>
+<button class="quiet" formaction="/insights/delete">Delete</button></div>
+</form>
+{% if item.evidence %}<details><summary>Based on</summary><ul>{% for e in item.evidence %}<li>{{ e.replace("_", ", ")|replace("-", " ") }}</li>{% endfor %}</ul></details>{% endif %}
+</div>
+{% endfor %}
+<form method="post" action="/insights/add"><label for="new-item">Add your own</label>
+<textarea id="new-item" name="text" rows="2" maxlength="300"></textarea><p><button>Add</button></p></form>
+
+{% if results|length > 1 %}
+<h2>Is it helping?</h2>
+<div class="scroll"><table><thead><tr><th>Drafted with</th><th>Applications</th><th>Average review score</th><th>Shortlisted</th></tr></thead><tbody>
+{% for r in results %}<tr{% if r.shortlisted.small %} class="small"{% endif %}><td>{{ "Playbook version " ~ r.version if r.version else "No playbook" }}</td><td>{{ r.drafts }}</td><td>{{ r.score if r.score is not none else "None yet" }}</td><td>{% if r.shortlisted.total %}{{ r.shortlisted.percent }}% <span class="muted">{{ r.shortlisted.part }} of {{ r.shortlisted.total }}</span>{% else %}No answers yet{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="muted">Rates from fewer than 5 answers are greyed out, because they say very little.</p>
+{% endif %}
+
+{% if report %}<h2>Latest report</h2><section class="panel report">{{ report }}</section>{% endif %}
+
+{% if versions %}
+<h2>Earlier versions</h2>
+{% for v, changed in versions %}
+<details><summary>Version {{ v.version }}, {{ v.created_at|when }}: {{ v.note }}</summary>
+<ul class="plain">{% for mark, text in changed %}<li>{{ "Added" if mark == "+" else "Removed" }}: {{ text }}</li>{% else %}<li class="muted">No change to the text.</li>{% endfor %}</ul>
+{% if v.version != book.version %}<form method="post" action="/insights/rollback"><button name="version" value="{{ v.version }}" class="quiet">Go back to this version</button></form>{% endif %}</details>
+{% endfor %}{% endif %}
+{% endblock %}

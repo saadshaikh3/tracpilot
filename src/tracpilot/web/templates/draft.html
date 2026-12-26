@@ -26,6 +26,14 @@
 <section class="side" aria-label="About the job">
   {% if files %}<p><strong>Documents:</strong>
   {% for name in files %}<a href="/application/{{ app_id }}/file/{{ loop.index0 }}" target="_blank">{{ name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+  {% if draft.review %}{% set r = draft.review %}
+  <h2>Review of the draft: {{ r.overall }} out of 5</h2>
+  {% if r.fingerprint != fingerprint(draft) %}<p class="muted">The text has changed since this review.</p>{% endif %}
+  <p class="muted">{% for name, score in r.scores.items() %}{{ name|capitalize if loop.first else name }} {{ score }}{% if not loop.last %}, {% endif %}{% endfor %}{% if r.first_score is not none %}. The first version scored {{ r.first_score }}{% endif %}</p>
+  {% if r.issues %}<ul class="claims">{% for issue in r.issues %}<li>{{ issue }}
+  {% if editable %}<form method="post" action="/review/{{ job.vacancy_id }}/improve" class="inline"><button class="link" name="issue" value="{{ issue }}"{% if running %} disabled{% endif %}>Rewrite with this</button></form>{% endif %}</li>{% endfor %}</ul>
+  {% if editable %}<p class="muted">Rewriting replaces the statement, including your edits. Your answers are kept.</p>{% endif %}{% endif %}
+  {% endif %}
   {% if draft.criteria_coverage %}
   <h2>How the draft covers the person specification</h2>
   <table class="coverage"><thead><tr><th>Criterion</th><th>Covered</th></tr></thead><tbody>
@@ -59,7 +67,8 @@
 
 {% if draft.problems %}
   <h2>Points to check</h2>
-  <ul>{% for p in draft.problems %}<li{% if p.hard %} class="bad"{% endif %}>{{ p.message }}</li>{% endfor %}</ul>
+  <ul>{% for p in draft.problems %}<li{% if p.hard %} class="bad"{% endif %}>{{ p.message }}
+  {% if p.kind == "review" and editable %}<form method="post" action="/review/{{ job.vacancy_id }}/confirm-claim" class="inline"><button class="link" name="claim" value="{{ review_quote(p.message) }}">It's true</button></form>{% endif %}</li>{% endfor %}</ul>
 {% endif %}
 
   <form method="post" action="/review/{{ job.vacancy_id }}/save" id="edit">

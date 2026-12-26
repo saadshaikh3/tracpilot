@@ -143,14 +143,14 @@ def check_database(ctx: Context) -> Check:
             "Database",
             Level.FAIL,
             f"{type(exc).__name__}: {exc}",
-            "Restore tracpilot.db from a backup, or rebuild it (Phase 8).",
+            "Restore tracpilot.db from a backup, or run `tracpilot doctor --rebuild-index`.",
         )
     if ok != "ok":
         return Check(
             "Database",
             Level.FAIL,
             f"integrity check: {ok}",
-            "Restore tracpilot.db from a backup, or rebuild it (Phase 8).",
+            "Restore tracpilot.db from a backup, or run `tracpilot doctor --rebuild-index`.",
         )
     return Check("Database", Level.OK, f"schema v{version}")
 
@@ -359,7 +359,19 @@ def check_trac_login(ctx: Context) -> Check:
 
 
 def check_schedule(ctx: Context) -> Check:
-    return Check("Schedule", Level.SKIP, "OS scheduling arrives in Phase 9")
+    from tracpilot import scheduler
+
+    settings = ctx.settings or Settings()
+    try:
+        there = scheduler.installed()
+    except scheduler.ScheduleError as exc:
+        return Check("Schedule", Level.WARN, str(exc))
+    if there:
+        return Check("Schedule", Level.OK, f"every day at {', '.join(settings.schedule.times)}")
+    if settings.schedule.enabled:
+        fix = "Run `tracpilot schedule on`."
+        return Check("Schedule", Level.FAIL, "turned on, but not on this computer", fix)
+    return Check("Schedule", Level.SKIP, "not scheduled (`tracpilot schedule on`)")
 
 
 CheckFn = Callable[[Context], "Check | list[Check]"]

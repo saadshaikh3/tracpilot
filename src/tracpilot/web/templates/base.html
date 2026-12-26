@@ -15,7 +15,7 @@
 <header class="top">
   <a class="brand" href="/">TracPilot</a>
   <nav>
-    {% for key, link, name in [("dashboard", "/", "Dashboard"), ("review", "/review", "Review"), ("applications", "/applications", "Applications")] %}
+    {% for key, link, name in [("dashboard", "/", "Dashboard"), ("review", "/review", "Review"), ("applications", "/applications", "Applications"), ("insights", "/insights", "Insights")] %}
     <a href="{{ link }}"{% if here == key %} aria-current="page"{% endif %}>{{ name }}</a>
     {% endfor %}
   </nav>

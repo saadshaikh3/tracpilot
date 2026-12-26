@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import re
 
-from tracpilot.drafting.models import Claim, CriterionCoverage, FieldValue, MissingInfo, Problem
+from tracpilot.drafting.models import (
+    Claim,
+    CriterionCoverage,
+    FieldValue,
+    MissingInfo,
+    Problem,
+    Review,
+)
 from tracpilot.trac.form_reader import FieldLimit, FormField, FormSchema
 
 INVISIBLE = re.compile(
@@ -104,8 +111,22 @@ def check_text(label: str, text: str, limit: FieldLimit | None, known: str) -> l
 
 def supported(claim: Claim, facts: str) -> bool:
     """The claim's quote is really in the facts."""
-    quote = _norm(claim.quote)
-    return bool(quote) and f" {quote} " in f" {_norm(facts)} "
+    return contains(facts, claim.quote)
+
+
+def contains(text: str, quote: str) -> bool:
+    """The quote is in the text, whatever its case and punctuation."""
+    quote = _norm(quote)
+    return bool(quote) and f" {quote} " in f" {_norm(text)} "
+
+
+def check_review(review: Review | None, text: str, confirmed: list[str]) -> list[Problem]:
+    """What the reviewer couldn't find in the facts, while it is still in the text."""
+    return [
+        Problem(kind="review", message=f'"{u.quote}": {u.why}')
+        for u in (review.unsupported if review else [])
+        if u.quote not in confirmed and contains(text, u.quote)
+    ]
 
 
 def check_claims(claims: list[Claim], facts: str) -> list[Problem]:

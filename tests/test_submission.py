@@ -218,7 +218,8 @@ def test_fill_only_fills_what_is_missing_and_sends_nothing(approved, layout, tra
 def test_not_sent_until_the_last_button_is_pressed(approved, layout, trac) -> None:
     trac.confirms = False
     outcome, said = run(layout, trac, wait=2)
-    assert outcome.result == "failed" and "wasn't sent" in outcome.message
+    assert outcome.result == "waiting" and "still approved" in outcome.message
+    assert status(layout) == "approved"  # so it can simply be tried again
     assert any("press Trac's last button" in m for m in said)
     assert not trac.sent and row(layout)["submitted_at"] is None
 

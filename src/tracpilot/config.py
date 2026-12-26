@@ -221,6 +221,8 @@ class Settings(_Model):
     models: Models = Field(default_factory=Models)
     profile_sources: ProfileSources = Field(default_factory=ProfileSources)
     auto_submit: bool = False
+    # The applicant agrees to the privacy notice every Trac application asks about (§6 step 6).
+    trac_privacy_accepted: bool = False
     limits: Limits = Field(default_factory=Limits)
     filters: list[FilterSet] = Field(default_factory=list)
     writing: WritingPreferences = Field(default_factory=WritingPreferences)

@@ -52,9 +52,6 @@ def test_version() -> None:
 @pytest.mark.parametrize(
     "args",
     [
-        ["run", "--dry-run"],
-        ["insights"],
-        ["schedule", "show"],
         ["uninstall", "--keep-data"],
         ["self-update"],
     ],
@@ -154,8 +151,8 @@ def test_doctor_reports_and_exits_nonzero_on_failure(monkeypatch) -> None:
     assert "How to fix" in result.output
 
 
-def test_doctor_rebuild_index_not_built() -> None:
-    assert runner.invoke(app, ["doctor", "--rebuild-index"]).exit_code == EXIT_NOT_BUILT
+def test_doctor_rebuild_index_needs_a_data_folder() -> None:
+    assert runner.invoke(app, ["doctor", "--rebuild-index"]).exit_code == 1
 
 
 def test_setup_trac_step_stores_credentials_in_keychain(data_dir: Path, memory_keyring) -> None:

@@ -42,6 +42,10 @@ class CannotSubmit(RuntimeError):
     """The application wasn't sent. The message says why."""
 
 
+class NotPressed(CannotSubmit):
+    """Everything is filled in, but nobody pressed Trac's last button."""
+
+
 class AlreadySent(RuntimeError):
     """Trac says this application was submitted before."""
 
@@ -322,7 +326,7 @@ def send(
     before = page_state(page)
     nav.pause()
     page.locator(APP.submit_button).click()
-    say(
+    (nav.notify or say)(
         "The application is filled in. Read it in the TracPilot browser window, then press"
         f" Trac's last button there to send it. Waiting up to {round(wait_seconds / 60)} minutes."
     )
@@ -351,4 +355,9 @@ def send(
     if status := sent_status(wording):
         screenshot(page, shots, "99-confirmation")
         return status
+    if (wording or "").casefold() == "draft":
+        raise NotPressed(
+            "Not sent: Trac's last button wasn't pressed. It is filled in and still approved, so"
+            " you can send it again."
+        )
     raise CannotSubmit(f"The application wasn't sent: Trac lists it as '{wording}'.")

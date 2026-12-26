@@ -61,3 +61,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 # Fixtures imported from another test file look like redefinitions.
 "tests/test_web.py" = ["F811"]
 "tests/test_submission.py" = ["F811"]
+"tests/test_start_application.py" = ["F811"]
+"tests/test_insights.py" = ["F811"]
+"tests/test_run.py" = ["F811"]
+"tests/test_records.py" = ["F811"]

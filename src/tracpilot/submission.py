@@ -16,7 +16,13 @@ from tracpilot import db, paths
 from tracpilot.db import AppStatus, StatusSource
 from tracpilot.drafting import drafter, edit
 from tracpilot.trac import form_filler, session
-from tracpilot.trac.form_filler import AlreadySent, Approved, CannotSubmit, FormChanged
+from tracpilot.trac.form_filler import (
+    AlreadySent,
+    Approved,
+    CannotSubmit,
+    FormChanged,
+    NotPressed,
+)
 from tracpilot.trac.form_reader import FormNotShown
 
 if TYPE_CHECKING:
@@ -27,7 +33,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class Outcome:
-    result: Literal["sent", "filled", "needs_input", "failed", "not_sent"]
+    result: Literal["sent", "filled", "needs_input", "failed", "not_sent", "waiting"]
     message: str
 
 
@@ -126,6 +132,8 @@ def submit_one(
     except FormChanged as exc:
         _update_form(space, exc)
         return Outcome("needs_input", f"The form needs another look. {exc}")
+    except NotPressed as exc:
+        return Outcome("waiting", str(exc))
     except (CannotSubmit, FormNotShown, session.SiteChanged) as exc:
         folder = paths.site_changes_dir() / f"{datetime.now():%Y%m%d-%H%M%S}-submit"
         with suppress(BrowserError):  # the window may be closed

@@ -121,6 +121,10 @@ def family(title: str) -> str:
     return next((n for n, p in _FAMILIES if re.search(p, title, re.IGNORECASE)), "Other")
 
 
+def has_answer(app: Application) -> bool:
+    return app.status in _DECIDED or bool(app.stage)
+
+
 def _length(app: Application) -> str | None:
     if not app.words or app.words < MIN_WORDS:
         return None
@@ -141,10 +145,43 @@ def breakdown(sent: list[Application], key: Callable[[Application], str | None])
     groups: dict[str, list[Application]] = defaultdict(list)
     for app in sent:
         name = key(app)
-        if name and (app.status in _DECIDED or app.stage):
+        if name and has_answer(app):
             groups[name].append(app)
     rates = [Rate(n, sum(a.stage >= 1 for a in g), len(g)) for n, g in groups.items()]
     return sorted(rates, key=lambda r: (-r.total, r.label))
+
+
+def all_breakdowns(conn: sqlite3.Connection) -> dict[str, list[Rate]]:
+    sent = [a for a in applications(conn) if a.is_sent]
+    return {name: breakdown(sent, key) for name, key in BREAKDOWNS.items()}
+
+
+@dataclass
+class VersionResult:
+    """How drafts written with one playbook version did."""
+
+    version: int  # 0: before there was a playbook
+    drafts: int
+    score: float | None  # average review score
+    shortlisted: Rate
+
+
+def by_playbook(conn: sqlite3.Connection, apps: list[Application]) -> list[VersionResult]:
+    """Average review score and shortlist rate for each playbook version, oldest first.
+    Applications made without TracPilot count as before the playbook."""
+    used = dict(conn.execute("SELECT id, COALESCE(playbook_version, 0) FROM applications"))
+    groups: dict[int, list[Application]] = defaultdict(list)
+    for app in apps:
+        groups[used.get(app.id, 0)].append(app)
+    out = []
+    for version in sorted(groups):
+        group = groups[version]
+        scores = [a.score for a in group if a.score is not None]
+        answered = [a for a in group if a.is_sent and has_answer(a)]
+        rate = Rate("Shortlisted", sum(a.stage >= 1 for a in answered), len(answered))
+        average = round(sum(scores) / len(scores), 1) if scores else None
+        out.append(VersionResult(version, len(group), average, rate))
+    return out
 
 
 def _day(text: str | None) -> date | None:
@@ -171,7 +208,7 @@ def shortlist_trend(sent: list[Application]) -> dict:
     """Shortlist rate so far, after each month's applications with an answer."""
     months: dict[str, list[Application]] = defaultdict(list)
     for app in sent:
-        if app.applied and (app.status in _DECIDED or app.stage):
+        if app.applied and has_answer(app):
             months[app.applied[:7]].append(app)
     labels, values, sizes = [], [], []
     part = total = 0

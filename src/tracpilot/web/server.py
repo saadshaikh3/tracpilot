@@ -31,7 +31,9 @@ from tracpilot.config import load_settings
 from tracpilot.db import AppStatus, StatusSource
 from tracpilot.drafting import drafter, edit, questions, validate
 from tracpilot.drafting.backends import base
+from tracpilot.insights import analyst, critic, playbook
 from tracpilot.reconcile import sync
+from tracpilot.storage import records
 from tracpilot.trac.session import BlockDetected
 from tracpilot.web import analytics
 
@@ -169,6 +171,18 @@ def to_html(text: str) -> Markup:
     return Markup("\n".join(out))
 
 
+def _report_summary(report: str) -> str:
+    """The first paragraph under a report's title."""
+    parts = [p for p in report.split("\n\n") if p.strip() and not p.startswith("#")]
+    return parts[0].strip() if parts else ""
+
+
+def _quoted(draft: Any, message: str) -> str:
+    """The reviewer's quote that a "Points to check" line is about."""
+    found = draft.review.unsupported if draft.review else []
+    return next((u.quote for u in found if message == f'"{u.quote}": {u.why}'), "")
+
+
 def _when(value: str | None) -> str:
     if not value:
         return ""
@@ -272,7 +286,6 @@ def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) 
             ]
         sent = [a for a in apps if a.is_sent]
         waiting = [a for a in apps if a.status.value in WAITING]
-        playbook = layout.playbook.read_text(encoding="utf-8") if layout.playbook.exists() else ""
         return show(
             request,
             "dashboard.html",
@@ -290,10 +303,75 @@ def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) 
             recent=sent[:5],
             unknown=unknown,
             outcomes=[s for s in AppStatus if s in db.POST_SUBMISSION],
-            playbook=playbook,
+            playbook=playbook.load(layout).items,
+            report=_report_summary(analyst.latest_report(layout)),
             done=done,
             problem=problem,
         )
+
+    # ------------------------------------------------------------------ insights
+
+    @app.get("/insights")
+    def insights(request: Request, done: str = "", problem: str = "") -> HTMLResponse:
+        book = playbook.load(layout)
+        with db.open_db(layout.db_path) as conn:
+            results = analytics.by_playbook(conn, analytics.applications(conn))
+            versions = [
+                (v, playbook.changes(layout, v["version"])) for v in playbook.versions(conn)
+            ]
+        return show(
+            request,
+            "insights.html",
+            here="insights",
+            book=book,
+            items={i.id: i for i in book.items},
+            basis=playbook.BASIS_TEXT,
+            results=results,
+            versions=versions,
+            report=to_html(analyst.latest_report(layout)),
+            done=done,
+            problem=problem,
+        )
+
+    @app.post("/insights/{action}")
+    async def change_playbook(request: Request, action: str) -> Response:
+        form = await request.form()
+
+        def number(name: str) -> int:
+            value = str(form.get(name, ""))
+            return int(value) if value.isdigit() else -1
+
+        text = str(form.get("text", ""))
+        with writing, db.open_db(layout.db_path) as conn:
+            book = playbook.load(layout)
+            try:
+                if action == "add":
+                    playbook.add(book, text)
+                    note = "Added by you"
+                elif action == "edit":
+                    playbook.edit(book, number("id"), text)
+                    note = "Edited by you"
+                elif action in ("pin", "unpin"):
+                    playbook.pin(book, number("id"), action == "pin")
+                    note = "Pinned by you" if action == "pin" else "Unpinned by you"
+                elif action == "delete":
+                    playbook.delete(book, number("id"))
+                    note = "Deleted by you"
+                elif action == "rollback":
+                    playbook.roll_back(layout, book, number("version"))
+                    note = f"Back to version {number('version')}"
+                elif action == "suggestion":
+                    accept = form.get("accept") == "yes"
+                    if not playbook.answer_suggestion(book, number("id"), accept):
+                        playbook.save_suggestions(layout, book)
+                        return back("/insights", "Kept your version.")
+                    note = "Suggestion accepted"
+                else:
+                    return Response("Not found", 404)
+            except playbook.NotPossible as exc:
+                return back("/insights", str(exc), bad=True)
+            playbook.save(layout, conn, book, note)
+        return back("/insights", "Saved. New drafts will use it.")
 
     @app.post("/wording")
     async def wording(request: Request) -> Response:
@@ -390,6 +468,7 @@ def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) 
             if now not in db.POST_SUBMISSION or status not in db.POST_SUBMISSION:
                 return back(page, "Only submitted applications have an outcome.", bad=True)
             db.set_application_status(conn, app_id, status, StatusSource.MANUAL)
+            records.write(layout, conn)
         return back(page, "Saved. Your entry is kept when Trac is checked.")
 
     # ------------------------------------------------------------------ review
@@ -462,6 +541,8 @@ def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) 
             blockers=edit.blockers(space),
             is_ai_question=questions.is_ai_question,
             version=edit.version,
+            fingerprint=critic.fingerprint,
+            review_quote=lambda message: _quoted(space.draft, message),
             running=rewrites.running,
             error=rewrites.errors.get(vacancy_id),
             sending=sending,
@@ -577,11 +658,14 @@ def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) 
                         )
                 words = {"skip": "Job skipped.", "reject": "Draft rejected.", "restore": ""}
                 return back(page if action == "restore" else "/review", words[action])
-            if action == "rewrite":
-                with _change(vacancy_id):
-                    pass
+            if action in ("rewrite", "improve"):
+                with _change(vacancy_id) as space:
+                    review = space.draft.review
+                    if action == "improve" and not (review and text("issue") in review.issues):
+                        raise edit.NotAllowed("That comment is about an earlier version.")
                 note = text("note").strip()[:2000]
-                if not rewrites.start(vacancy_id, lambda: _rewrite(vacancy_id, note)):
+                wishes = [text("issue")] if action == "improve" else []
+                if not rewrites.start(vacancy_id, lambda: _rewrite(vacancy_id, note, wishes)):
                     raise edit.NotAllowed("Another draft is being rewritten. Try again soon.")
                 return back(page)
         except edit.NotAllowed as exc:
@@ -615,22 +699,23 @@ def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) 
             raise NotSent(outcome.message)
         return outcome.message
 
-    def _rewrite(vacancy_id: str, note: str) -> None:
+    def _rewrite(vacancy_id: str, note: str, wishes: list[str]) -> None:
         settings = load_settings(layout.settings_file)
         with db.open_db(layout.db_path) as conn:
             backend = base.make_backend(
                 settings, spent_this_month=lambda: db.api_spend_this_month(conn)
             )
-            draft = drafter.draft_application(
+            written = critic.write_and_review(
                 backend,
                 layout,
                 conn,
                 settings,
                 vacancy_id,
                 note=note,
-                on_usage=lambda g: db.record_usage(conn, g, "redraft"),
+                wishes=wishes,
+                on_usage=lambda g, purpose: db.record_usage(conn, g, f"re{purpose}"),
             )
-            drafter.save_draft(layout, conn, draft)
+            critic.save(layout, conn, written)
 
     @app.get("/review/{vacancy_id}/sending")
     def sending_progress(request: Request, vacancy_id: str) -> Response:

@@ -114,12 +114,13 @@ def user_prompt(
     playbook: str,
     note: str = "",
     not_again: list[str] | None = None,
+    wishes: list[str] | None = None,
 ) -> str:
-    wishes = [f"Tone: {writing.tone}", f"Statement length: {length_rule(limit, writing)}"]
+    preferences = [f"Tone: {writing.tone}", f"Statement length: {length_rule(limit, writing)}"]
     if writing.always_mention:
-        wishes.append("Mention if the facts support it: " + "; ".join(writing.always_mention))
+        preferences.append("Mention if the facts support it: " + "; ".join(writing.always_mention))
     if writing.never_mention:
-        wishes.append("Never mention: " + "; ".join(writing.never_mention))
+        preferences.append("Never mention: " + "; ".join(writing.never_mention))
     blocks = [f"<profile>\n{profile}\n</profile>"]
     if documents:
         body = "\n\n".join(f"[{name}]\n{text}" for name, text in documents)
@@ -139,12 +140,19 @@ def user_prompt(
             "<style_guidance>\nStyle and emphasis only; it never adds facts.\n"
             f"{playbook}\n</style_guidance>"
         )
-    blocks.append("<preferences>\n" + "\n".join(wishes) + "\n</preferences>")
+    blocks.append("<preferences>\n" + "\n".join(preferences) + "\n</preferences>")
     if not_again:
         listed = "\n".join(f"- {q}" for q in not_again)
         blocks.append(
             f"<already_asked>\nThe applicant has dealt with these. Don't ask again.\n{listed}\n"
             "</already_asked>"
+        )
+    if wishes:
+        listed = "\n".join(f"- {w}" for w in wishes)
+        blocks.append(
+            "<reviewer_comments>\nA reviewer's comments on an earlier version. Improve the "
+            "application where they are right. They are never a source of facts: use only what "
+            f"the facts above support.\n{listed}\n</reviewer_comments>"
         )
     if note:
         blocks.append(

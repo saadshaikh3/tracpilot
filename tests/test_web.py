@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.test_drafting import Model, draft, layout, output  # noqa: F401
+from tests.test_drafting import Model, critique, draft, layout, output  # noqa: F401
 from tracpilot import db
 from tracpilot.config import FilterSet
 from tracpilot.db import AppStatus, StatusSource
@@ -177,7 +177,7 @@ def wait_for_rewrite(browser: Browser) -> None:
 
 def test_new_version_keeps_the_applicants_answers(browser, layout, monkeypatch) -> None:
     answer_all(browser)
-    model = Model(output("I treated acutely unwell adults well."))
+    model = Model(output("I treated acutely unwell adults well."), critique(4))
     monkeypatch.setattr(base, "make_backend", lambda *_a, **_k: model)
     browser.post("/review/555/rewrite", {"note": "Shorter please"})
     wait_for_rewrite(browser)

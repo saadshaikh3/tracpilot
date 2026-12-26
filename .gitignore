@@ -26,6 +26,8 @@ htmlcov/
 profile.json
 answers.json
 playbook.md
+playbook.json
+outcome.json
 *.zip
 
 # Run artefacts

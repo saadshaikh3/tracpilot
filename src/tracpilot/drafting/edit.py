@@ -69,7 +69,12 @@ def refresh(space: Workspace) -> None:
     draft, form = space.draft, space.form
     plan = questions.plan(form, saved_answers.load(space.layout.answers_json))
     box = space.statement_field
-    kept = {v.field_id: v for v in draft.values if v.origin in ("applicant", "drafted")}
+    on_form = {f.id for f in form.fields}
+    kept = {
+        v.field_id: v
+        for v in draft.values
+        if v.origin in ("applicant", "drafted") and v.field_id in on_form
+    }
     kept.pop(box.id if box else None, None)
     draft.values = [v for v in plan.values if v.field_id not in kept] + list(kept.values())
     if box and draft.supporting_statement:
@@ -109,6 +114,8 @@ def refresh(space: Workspace) -> None:
     problems += validate.check_claims(
         [c for c in draft.claims if c.text not in draft.confirmed_claims], space.facts
     )
+    written = "\n".join([draft.supporting_statement, *(v.shown for v in draft.values)])
+    problems += validate.check_review(draft.review, written, draft.confirmed_claims)
     problems += validate.check_required(form, draft.values, draft.missing_info)
     draft.problems = problems + validate.check_coverage(
         draft.criteria_coverage, space.job.essential
@@ -176,7 +183,11 @@ def dismiss_question(space: Workspace, question: str) -> None:
 
 
 def confirm_claim(space: Workspace, text: str) -> None:
-    if any(c.text == text for c in space.draft.claims):
+    review = space.draft.review
+    known = [c.text for c in space.draft.claims] + [
+        u.quote for u in (review.unsupported if review else [])
+    ]
+    if text in known and text not in space.draft.confirmed_claims:
         space.draft.confirmed_claims.append(text)
 
 

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from tracpilot.drafting.backends.base import DraftingBackend, Generation
     from tracpilot.paths import DataLayout
 
+START_FORM = "start_form.json"  # questions Trac asks before the form opens, unanswered
 MAX_JOB_CHARS = 60_000
 MAX_DOCUMENT_CHARS = 20_000
 # Used until the job's own form has been read: nearly every form has this box.
@@ -146,7 +147,12 @@ def load_form(job: Job) -> tuple[FormSchema, bool]:
     path = job.folder / "form_schema.json"
     if path.exists():
         return FormSchema.model_validate_json(path.read_text(encoding="utf-8")), True
-    return STATEMENT_ONLY, False
+    form = STATEMENT_ONLY.model_copy(deep=True)
+    start = job.folder / START_FORM
+    if start.exists():
+        asked = FormSchema.model_validate_json(start.read_text(encoding="utf-8"))
+        form.sections += asked.sections
+    return form, False
 
 
 def load_draft(folder: Path) -> ApplicationDraft | None:
@@ -224,6 +230,7 @@ def draft_application(
     vacancy_id: str,
     *,
     note: str = "",
+    wishes: list[str] | None = None,
     on_usage: Callable[[Generation], None] | None = None,
 ) -> ApplicationDraft:
     job = load_job(layout, vacancy_id)
@@ -232,7 +239,12 @@ def draft_application(
     before = load_draft(job.folder)
     plan = questions.plan(form, saved_answers.load(layout.answers_json))
     if before:  # the applicant's own answers stay, whatever is rewritten
-        own = {v.field_id: v for v in before.values if v.origin == "applicant"}
+        on_form = {f.id for f in form.fields}
+        own = {
+            v.field_id: v
+            for v in before.values
+            if v.origin == "applicant" and v.field_id in on_form
+        }
         plan.values = [v for v in plan.values if v.field_id not in own] + list(own.values())
         plan.missing = [m for m in plan.missing if m.field_id not in own]
         plan.to_draft = [f for f in plan.to_draft if f.id not in own]
@@ -250,6 +262,7 @@ def draft_application(
         playbook=layout.playbook.read_text(encoding="utf-8") if layout.playbook.exists() else "",
         note=note,
         not_again=dismissed,
+        wishes=wishes,
     )
     facts = f"{material.facts}\n{note}"
     known = f"{facts}\n{job.text}"
@@ -287,6 +300,8 @@ def draft_application(
     draft.model = gen.model
     draft.input_tokens, draft.output_tokens = spent["in"], spent["out"]
     draft.created_at = db.now_iso()
+    draft.written_statement = draft.supporting_statement
+    draft.playbook_version = db.playbook_version(conn)
     return draft
 
 
@@ -336,12 +351,15 @@ def save_draft(layout: DataLayout, conn: sqlite3.Connection, draft: ApplicationD
     with conn:
         conn.execute(
             "UPDATE applications SET archive_dir = ?, statement_words = ?,"
-            " edited_by_applicant = ?, approved_at = ? WHERE id = ?",
+            " edited_by_applicant = ?, approved_at = ?, reviewer_score = ?, playbook_version = ?"
+            " WHERE id = ?",
             (
                 folder.relative_to(layout.root).as_posix(),
                 draft.statement_words,
                 int(draft.edited_by_applicant),
                 draft.approved_at,
+                draft.review.overall if draft.review else None,
+                draft.playbook_version,
                 app_id,
             ),
         )

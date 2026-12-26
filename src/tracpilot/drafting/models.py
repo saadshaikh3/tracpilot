@@ -64,6 +64,26 @@ class Problem(BaseModel):
     hard: bool = True
 
 
+class Unsupported(_Answer):
+    """A statement the reviewer says the facts don't support."""
+
+    quote: str = Field(description="The exact words from the application")
+    why: str
+
+
+class Review(BaseModel):
+    """The reviewer model's opinion of a draft (§10.4 A)."""
+
+    overall: float  # 0 to 5
+    scores: dict[str, int] = Field(default_factory=dict)  # "clarity" -> 4
+    issues: list[str] = Field(default_factory=list)
+    unsupported: list[Unsupported] = Field(default_factory=list)
+    first_score: float | None = None  # before the drafter improved it
+    fingerprint: str = ""  # of the text that was reviewed
+    model: str = ""
+    created_at: str = ""
+
+
 class ApplicationDraft(BaseModel):
     vacancy_id: str
     job_title: str
@@ -78,6 +98,9 @@ class ApplicationDraft(BaseModel):
     dismissed: list[str] = Field(default_factory=list)  # questions that don't apply
     confirmed_claims: list[str] = Field(default_factory=list)  # checked by the applicant
     examples_used: list[str] = Field(default_factory=list)
+    review: Review | None = None
+    written_statement: str = ""  # as drafted, to learn from what the applicant changes
+    playbook_version: int | None = None
     model: str = ""
     input_tokens: int = 0
     output_tokens: int = 0

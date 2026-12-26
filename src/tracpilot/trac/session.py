@@ -21,7 +21,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tracpilot import paths
+from tracpilot import lock, paths
 from tracpilot.db import SessionEvent
 from tracpilot.trac import saved_login
 from tracpilot.trac import selectors as sel
@@ -227,7 +227,7 @@ def open_context(headed: bool = False) -> Iterator[BrowserContext]:
     from playwright.sync_api import sync_playwright
 
     profile = paths.ensure_private_dir(paths.browser_profile_dir())
-    with sync_playwright() as p:
+    with lock.hold(), sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
             user_data_dir=str(profile),
             headless=not headed,

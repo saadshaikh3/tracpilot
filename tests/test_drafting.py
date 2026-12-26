@@ -106,6 +106,16 @@ def output(statement: str, quote: str = "treated acutely unwell adults", **extra
     } | extra
 
 
+def critique(score: int, unsupported: list[dict] | None = None) -> dict:
+    names = ("clarity", "specificity", "nhs_values", "structure", "length")
+    return {
+        "criteria": [{"criterion": "Emergency medicine", "score": score, "comment": "x"}],
+        "quality": dict.fromkeys(names, score),
+        "issues": [{"problem": "The opening is generic.", "fix": "Start with an example."}],
+        "unsupported": unsupported or [],
+    }
+
+
 def draft(layout, model):
     with db.open_db(layout.db_path) as conn:
         result = drafter.draft_application(model, layout, conn, Settings(), "555")
@@ -248,7 +258,9 @@ def test_draft_command(layout, monkeypatch) -> None:
 
     paths.write_data_dir(layout.root)
     monkeypatch.setattr(
-        base, "make_backend", lambda *_a, **_k: Model(output("I treated unwell adults."))
+        base,
+        "make_backend",
+        lambda *_a, **_k: Model(output("I treated unwell adults."), critique(4)),
     )
     result = CliRunner().invoke(app, ["dev-draft", "555"])
     assert result.exit_code == 0, (result.output, result.exception)

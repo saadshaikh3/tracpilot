@@ -11,6 +11,8 @@ from tracpilot.profile import answers as saved_answers
 from tracpilot.trac.form_reader import FormField, FormSchema
 
 # §1.8: how an application was written is always the applicant's own answer.
+START_SECTION = "Questions before the form opens"
+_START_FIELD = "PreAppQuestions."
 AI_LETTERS = re.compile(r"\bA\.?I\b")  # capitals only
 AI_QUESTION = re.compile(
     r"artificial intelligence|chat\s?gpt|\bgenerative\b|language model"
@@ -33,6 +35,12 @@ _STATEMENT = re.compile(r"supporting (?:information|statement)|suppinfo", re.IGN
 def is_ai_question(item: FormField) -> bool:
     text = f"{item.label} {item.help or ''}"
     return bool(AI_LETTERS.search(text) or AI_QUESTION.search(text))
+
+
+def is_start_question(item: FormField) -> bool:
+    """Asked by Trac before the form opens. A wrong answer is a false declaration, so the
+    drafting model never answers one."""
+    return item.id.startswith(_START_FIELD)
 
 
 def statement_field(form: FormSchema) -> FormField | None:
@@ -86,6 +94,9 @@ def plan(form: FormSchema, given: dict[str, str]) -> Plan:
         elif value:
             previous = shown(item, value)
             _add(out, item, value, "saved_answer")
+        elif is_start_question(item):
+            out.missing.append(MissingInfo(field_id=item.id, question=item.label))
+            previous = None
         elif _FOLLOW_UP.match(item.label):
             if (previous or "").casefold() == "no":
                 if item.required and not item.options:

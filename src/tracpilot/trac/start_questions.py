@@ -61,8 +61,12 @@ def answer(
     given: dict[str, str],
     *,
     privacy_accepted: bool,
+    own: dict[str, str] | None = None,
 ) -> StartAnswers:
-    """``given`` is what the applicant answered before (profile/answers.json)."""
+    """``given`` is what the applicant answered before (profile/answers.json); ``own`` their
+    answers for this job, as Trac's values by field ID."""
+    from tracpilot.drafting.questions import is_ai_question
+
     out = StartAnswers()
     for item in form.fields:
         if not item.visible:
@@ -72,6 +76,13 @@ def answer(
                 out.values[item.id] = item.options[0].value
             else:
                 out.questions.append(item)
+            continue
+        mine = (own or {}).get(item.id)
+        if mine and (not item.options or mine in {o.value for o in item.options}):
+            out.values[item.id] = mine
+            continue
+        if is_ai_question(item):  # §1.8: only ever the applicant's answer for this job
+            out.questions.append(item)
             continue
         text = given.get(saved.key(item.label)) or _from_profile(item, profile)
         if item.options:

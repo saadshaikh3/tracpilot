@@ -24,8 +24,9 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-from tracpilot import __version__, db, doctor, paths, secrets
+from tracpilot import __version__, db, doctor, lock, paths, scheduler, secrets
 from tracpilot.config import Settings, SettingsError, load_settings, save_settings
+from tracpilot.run import TracUnavailable
 
 EXIT_NOT_BUILT = 3
 
@@ -96,6 +97,7 @@ class SetupStep(StrEnum):
     data = "data"
     claude = "claude"
     trac = "trac"
+    privacy = "privacy"
     profile = "profile"
 
 
@@ -170,6 +172,26 @@ def _step_trac() -> None:
         "browser window that opens; TracPilot waits for you. It then keeps you signed in, in "
         "the keychain, for as long as Trac allows."
     )
+
+
+def _step_privacy() -> None:
+    console.rule("Privacy notices")
+    layout, settings = _settings_for_edit()
+    console.print(
+        'Before every application, Trac asks you to tick: "I have read and agree to the privacy '
+        "notice that applies for the data submitted in my application.\" Each employer's notice "
+        "is linked from its job advert on Trac.\n"
+        "TracPilot can only start applications if it may tick that box for you."
+    )
+    settings.trac_privacy_accepted = Confirm.ask(
+        "Do you agree to these privacy notices for the applications TracPilot starts for you?",
+        default=settings.trac_privacy_accepted,
+    )
+    save_settings(settings, layout.settings_file)
+    if settings.trac_privacy_accepted:
+        console.print("[green]Saved.[/]")
+    else:
+        console.print("Saved. TracPilot won't start new applications on Trac.")
 
 
 CLAUDE_INTRO = """\
@@ -296,10 +318,6 @@ def _step_claude() -> None:
     console.print("[green]Saved.[/]")
 
 
-class TracUnavailable(RuntimeError):
-    """Couldn't get a signed-in Trac session (block page, wrong password, site change...)."""
-
-
 @contextmanager
 def _signed_in_trac(
     settings: Settings,
@@ -340,18 +358,24 @@ def _signed_in_trac(
 
 
 @contextmanager
-def _public_browser(settings: Settings, layout: paths.DataLayout | None, note: str):
+def _public_browser(
+    settings: Settings,
+    layout: paths.DataLayout | None,
+    note: str,
+    headed: bool | None = None,
+    notify: Callable[[str], None] | None = None,
+):
     """A browser for the public job board; no Trac sign-in."""
     from tracpilot.trac import session
 
-    headed = settings.trac_browser.visible
+    headed = settings.trac_browser.visible if headed is None else headed
     record = _event_recorder(layout, note)
     with session.open_context(headed=headed) as context:
         yield session.Navigator.for_run(
             session.first_page(context),
             settings,
             headed=headed,
-            notify=console.print,
+            notify=notify or console.print,
             on_event=record,
         )
 
@@ -583,7 +607,9 @@ def setup(
         None, "--data-dir", help="Use this data folder without asking.", file_okay=False
     ),
     only: list[SetupStep] | None = typer.Option(
-        None, "--only", help="Run only these steps (repeatable): data, claude, trac, profile."
+        None,
+        "--only",
+        help="Run only these steps (repeatable): data, claude, trac, privacy, profile.",
     ),
     documents: Path | None = typer.Option(
         None, "--documents", "--cv", help="Use this CV file or documents folder without asking."
@@ -602,6 +628,8 @@ def setup(
         _step_claude()
     if SetupStep.trac in steps:
         _step_trac()
+    if SetupStep.privacy in steps:
+        _step_privacy()
     if SetupStep.profile in steps:
         _step_profile(documents)
     console.print("Next: run [bold]tracpilot doctor[/] to check everything.")
@@ -613,11 +641,64 @@ def setup(
 @app.command()
 def run(
     dry_run: bool = typer.Option(False, "--dry-run", help="Search and draft, never submit."),
-    headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
+    headed: bool | None = typer.Option(
+        None, "--headed/--headless", help="Show the browser window (default: your setting)."
+    ),
     limit: int | None = typer.Option(None, "--limit", min=0, help="Max jobs to draft."),
+    job: str | None = typer.Option(None, "--job", help="Only this job: its vacancy number."),
+    delay: int = typer.Option(0, "--delay", hidden=True, min=0, help="Wait up to N minutes."),
 ) -> None:
     """Run the daily pipeline now."""
-    _not_built("run", 9, "full pipeline")
+    import random
+    import time
+
+    from tracpilot import notify
+    from tracpilot import run as pipeline
+    from tracpilot.drafting.backends.base import make_backend
+
+    layout = _layout_or_exit()
+    _, settings = _settings_for_edit()
+    if job and not job.isdigit():
+        err.print("[red]Give the vacancy number, as shown in the advert's address.[/]")
+        raise typer.Exit(2)
+    if delay:
+        time.sleep(random.uniform(0, delay * 60))
+
+    def make(conn: sqlite3.Connection, say: Callable[[str], None]) -> pipeline.Pipeline:
+        def alert(message: str) -> None:  # something only the applicant can do, now
+            say(message)
+            if settings.notifications.desktop:
+                notify.desktop("TracPilot needs you", message)
+
+        return pipeline.Pipeline(
+            layout=layout,
+            settings=settings,
+            conn=conn,
+            public=lambda: _public_browser(settings, layout, "tracpilot run", headed, alert),
+            trac=lambda: _signed_in_trac(settings, layout, "tracpilot run", headed, alert),
+            backend=make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn)),
+            say=say,
+            dry_run=dry_run,
+            limit=limit,
+            only=job,
+        )
+
+    try:
+        report = pipeline.run(
+            layout,
+            settings,
+            make,
+            lambda m: console.print(m, markup=False, highlight=False),
+            lambda title, r: notify.report(settings, title, r.summary, r.full),
+            dry_run=dry_run,
+        )
+    except lock.AlreadyRunning as exc:
+        err.print(f"[yellow]{exc}[/]")
+        raise typer.Exit(1) from None
+    for line in report.news:
+        console.print(f"  {line}", markup=False)
+    if report.status not in (db.RunStatus.SUCCESS, db.RunStatus.PARTIAL):
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -659,8 +740,8 @@ def import_applications(
 ) -> None:
     """Download your submitted Trac applications and update your profile from new ones."""
     from tracpilot.drafting.backends.base import BackendError, make_backend
-    from tracpilot.profile import builder, sources
     from tracpilot.profile.models import load_profile
+    from tracpilot.run import refresh_profile
 
     layout = _layout_or_exit()
     settings, _ = _trac_context()
@@ -674,31 +755,21 @@ def import_applications(
         raise typer.Exit(1) from None
     if no_profile or not imported:
         return
-    current = load_profile(layout.profile_json)
-    if current is None:
+    if load_profile(layout.profile_json) is None:
         console.print("Next: build your profile with [bold]tracpilot setup --only profile[/].")
         return
     with db.open_db(layout.db_path) as conn:
-        recent = sources.application_sources(
-            layout, conn, settings.profile_sources.recent_applications
-        )
-        new_ids = {i.application_id for i in imported}
-        new_sources = [s for s in recent if s.ref in new_ids]
-        if not new_sources:
-            return
         backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
         with console.status("Checking the new applications for updated details..."):
             try:
-                result = builder.refresh_from_sources(
-                    backend,
-                    layout,
-                    current,
-                    new_sources,
-                    on_usage=lambda g: db.record_usage(conn, g, "profile_refresh"),
+                result = refresh_profile(
+                    backend, layout, conn, settings, [i.application_id for i in imported]
                 )
             except BackendError as exc:
                 err.print(f"[red]{exc}[/]")
                 raise typer.Exit(1) from None
+    if result is None:
+        return
     for line in result.applied:
         console.print(f"  [green]+[/] {line}")
     if not result.applied:
@@ -714,6 +785,7 @@ def import_applications(
 def sync_status() -> None:
     """Reconcile application statuses from your Trac account now."""
     from tracpilot.reconcile import sync
+    from tracpilot.storage import records
     from tracpilot.trac import past_applications, session
 
     layout = _layout_or_exit()
@@ -730,6 +802,7 @@ def sync_status() -> None:
     with db.open_db(layout.db_path) as conn:
         sync.sync_from_imports(layout, conn)
         result = sync.sync_rows(conn, rows)
+        records.write(layout, conn)
     console.print(
         f"Checked {len(rows)} applications: {result.added} added, {len(result.changed)} changed."
     )
@@ -745,7 +818,36 @@ def sync_status() -> None:
 @app.command()
 def insights() -> None:
     """Run the outcome analysis now and update the playbook."""
-    _not_built("insights", 8, "improvement loop")
+    from tracpilot.drafting.backends.base import BackendError, make_backend
+    from tracpilot.insights import analyst
+    from tracpilot.reconcile import sync
+
+    layout = _layout_or_exit()
+    _, settings = _settings_for_edit()
+    with db.open_db(layout.db_path) as conn:
+        sync.sync_from_imports(layout, conn)
+        backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
+        try:
+            with console.status("Reading your past applications. This takes a few minutes..."):
+                result = analyst.run(
+                    backend,
+                    layout,
+                    conn,
+                    settings,
+                    on_usage=lambda g: db.record_usage(conn, g, "insights"),
+                )
+        except BackendError as exc:
+            err.print(f"[red]{exc}[/]")
+            raise typer.Exit(1) from None
+    if result is None:
+        console.print("There isn't enough to learn from yet: it needs at least 3 applications.")
+        return
+    console.print(result.summary, markup=False)
+    console.print(
+        ("The playbook was updated." if result.changed else "The playbook stays as it is.")
+        + (f" {result.suggestions} suggestions wait for you." if result.suggestions else "")
+        + " Open `tracpilot review` and choose Insights to see it."
+    )
 
 
 @app.command()
@@ -761,6 +863,7 @@ def submit(
 ) -> None:
     """Submit all approved drafts."""
     from tracpilot import submission
+    from tracpilot.storage import records
     from tracpilot.trac import session
 
     layout = _layout_or_exit()
@@ -794,6 +897,7 @@ def submit(
                         wait_seconds=settings.trac_browser.security_check_wait_minutes * 60,
                     )
                     good = outcome.result in ("sent", "filled")
+                    records.write(layout, conn)
                     problems += not good
                     console.print(f"  [{'green' if good else 'red'}]{outcome.message}[/]")
         except (TracUnavailable, session.BlockDetected) as exc:
@@ -1104,6 +1208,7 @@ def dev_draft(
     from tracpilot import db
     from tracpilot.drafting import drafter
     from tracpilot.drafting.backends.base import BackendError, make_backend
+    from tracpilot.insights import critic
 
     layout = paths.require_layout()
     settings = load_settings(layout.settings_file)
@@ -1111,15 +1216,17 @@ def dev_draft(
         with db.open_db(layout.db_path) as conn:
             backend = make_backend(settings, spent_this_month=lambda: db.api_spend_this_month(conn))
             with console.status("Drafting. This takes a few minutes..."):
-                draft = drafter.draft_application(
+                written = critic.write_and_review(
                     backend,
                     layout,
                     conn,
                     settings,
                     vacancy_id,
-                    on_usage=lambda g: db.record_usage(conn, g, "draft"),
+                    on_usage=lambda g, purpose: db.record_usage(conn, g, purpose),
                 )
-            folder = drafter.save_draft(layout, conn, draft)
+            draft = written.draft
+            critic.save(layout, conn, written)
+            folder = drafter.job_folder(layout, vacancy_id)
     except (drafter.CannotDraft, BackendError) as exc:
         err.print(f"[red]Couldn't draft it:[/] {exc}")
         raise typer.Exit(1) from None
@@ -1128,6 +1235,10 @@ def dev_draft(
     console.print(
         f"{len(draft.missing_info)} questions for you, {len(draft.problems)} points to check."
     )
+    if draft.review:
+        console.print(f"Review score: {draft.review.overall} out of 5.")
+    if written.warning:
+        console.print(f"[yellow]{written.warning}[/]")
     if not draft.form_was_read:
         console.print("This job's form hasn't been read yet, so only the statement was drafted.")
     console.print(f"Saved in {folder / 'draft.md'}")
@@ -1167,7 +1278,31 @@ class ScheduleAction(StrEnum):
 @app.command()
 def schedule(action: ScheduleAction = typer.Argument(..., help="on, off or show")) -> None:
     """Install, remove or show the daily OS schedule."""
-    _not_built(f"schedule {action.value}", 9, "OS scheduling")
+    layout, settings = _settings_for_edit()
+    try:
+        if action is ScheduleAction.on:
+            scheduler.install(settings.schedule)
+        elif action is ScheduleAction.off and not scheduler.remove():
+            console.print("There was no schedule.")
+        there = scheduler.installed()
+    except scheduler.ScheduleError as exc:
+        err.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from None
+    if action is not ScheduleAction.show and settings.schedule.enabled != there:
+        settings.schedule.enabled = there
+        save_settings(settings, layout.settings_file)
+    console.print(_schedule_line(settings, there))
+
+
+def _schedule_line(settings: Settings, there: bool) -> str:
+    if not there:
+        return "[bold]Next scheduled run:[/] not scheduled (`tracpilot schedule on`)"
+    plan = settings.schedule
+    offset = f", up to {plan.random_offset_minutes} minutes later"
+    return (
+        f"[bold]Next scheduled run:[/] {scheduler.next_run(plan):%A %H:%M}"
+        f"{offset if plan.random_offset_minutes else ''} (every day at {', '.join(plan.times)})"
+    )
 
 
 @app.command()
@@ -1236,7 +1371,10 @@ def status() -> None:
         )
     if imports:
         console.print(f"[bold]Past applications downloaded:[/] {imports}")
-    console.print("[bold]Next scheduled run:[/] not scheduled (scheduling arrives in Phase 9)")
+    try:
+        console.print(_schedule_line(load_settings(layout.settings_file), scheduler.installed()))
+    except (scheduler.ScheduleError, SettingsError) as exc:
+        console.print(f"[bold]Next scheduled run:[/] unknown ({exc})")
 
 
 def _session_line(summary: dict) -> str:
@@ -1271,6 +1409,8 @@ def outcome(
     result: Outcome = typer.Argument(..., help="The outcome to record."),
 ) -> None:
     """Record an application's outcome. Manual entries win over the Trac sync."""
+    from tracpilot.storage import records
+
     layout = _layout_or_exit()
     with db.open_db(layout.db_path) as conn:
         try:
@@ -1278,6 +1418,7 @@ def outcome(
                 conn, app_id, db.AppStatus(result.value), db.StatusSource.MANUAL
             )
             row = db.get_application(conn, app_id)
+            records.write(layout, conn)
         except db.ApplicationNotFound as exc:
             err.print(f"[red]{exc}[/]")
             raise typer.Exit(1) from None
@@ -1307,7 +1448,20 @@ def doctor_cmd(
 ) -> None:
     """Check Python, browser, keychain, Claude access, Trac login, schedule and paths."""
     if rebuild_index:
-        _not_built("doctor --rebuild-index", 8, "archive")
+        from tracpilot.storage import records
+
+        layout = _layout_or_exit()
+        try:
+            with lock.hold():
+                count, kept, lost = records.rebuild(layout)
+        except (lock.AlreadyRunning, OSError) as exc:
+            err.print(f"[red]The index wasn't rebuilt:[/] {exc}")
+            raise typer.Exit(1) from None
+        console.print(f"[green]Rebuilt the index:[/] {count} applications.")
+        if kept:
+            console.print(f"The old one is kept as {kept.name}.")
+        if lost:
+            console.print(f"[yellow]Couldn't be read from the old one:[/] {', '.join(lost)}.")
     with console.status("Running checks (including a tiny test request to Claude)..."):
         results = doctor.run_checks(probe_claude=not offline)
     table = Table(show_header=True, header_style="bold")
@@ -1381,4 +1535,8 @@ def export(
 
 
 def main() -> None:
-    app()
+    try:
+        app()
+    except lock.AlreadyRunning as exc:  # another window has the Trac browser
+        err.print(f"[yellow]{exc}[/]")
+        sys.exit(1)

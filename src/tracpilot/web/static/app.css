@@ -16,6 +16,7 @@ main { max-width:1280px; margin:0 auto; padding:1rem 1.5rem 4rem; }
 .cards,.grid { display:grid; gap:1rem; grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr)); }
 .grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); }
 .card,.panel { background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:1rem; min-width:0; }
+.grid + .panel { margin-top:1rem; }
 .card h2,.panel h2 { margin:0 0 .5rem; } .card p { margin:.4rem 0; }
 .tiles { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); }
 .tile { background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:.8rem 1rem; color:var(--ink); text-decoration:none; }
@@ -46,3 +47,4 @@ details { margin:1rem 0; } summary { cursor:pointer; color:var(--accent); } .cov
 .row,.filters { display:flex; flex-wrap:wrap; gap:.8rem; align-items:end; margin:.8rem 0; } .filters label { display:grid; font-size:.9rem; } form.inline { display:inline; }
 dl.facts,dl.copied { display:grid; grid-template-columns:minmax(8rem,auto) 1fr; gap:.3rem 1rem; } dt { color:var(--soft); } dd { margin:0; overflow-wrap:anywhere; white-space:pre-line; }
 .claims li { margin:.5rem 0; } pre { white-space:pre-wrap; font:inherit; } .advert h2,.advert h3 { font-size:1rem; margin:1rem 0 .3rem; }
+.item { margin:.8rem 0; } .report h2 { font-size:1.05rem; } .report h3 { margin-top:1rem; }

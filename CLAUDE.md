@@ -331,6 +331,8 @@ Rules:
 
 **Sending, built 2026-12-23 (Phase 7):** each section is opened and compared with what was approved; only missing answers are filled in, and anything else that differs withdraws the approval and goes back to the review page. "Submit application" opens another step on Trac ("OpenSubmitApplication") that hasn't been seen yet, so TracPilot opens it, keeps the page for `selectors.py`, and the person at the window presses the last button. The application counts as sent only when Trac's summary page says so.
 
+**Starting an application, built 2026-12-26:** `trac/start_application.py` answers Trac's start questions from the profile and saved answers, then picks "Use a recent application" with the newest *submitted* one (or the online CV). Start questions only the applicant can answer are saved in `start_form.json` and asked on the review page first; nothing is started until they are answered. The privacy tick needs `setup --only privacy`. Only tried against saved pages so far, not on the live site.
+
 **Built 2026-12-23:** the link works once and is exchanged for a strict same-site cookie; every request is checked for the right address, cookie and origin. A draft can be approved only when its form was read from Trac, no question is open, no hard check fails, every unsupported claim was confirmed or removed, and the applicant ticks that it is all true (this includes the form's own declaration). Any later change withdraws the approval. The critique comes with Phase 8.
 
 ### 10.2 Dashboard
@@ -362,6 +364,8 @@ Two roles, each configurable to any model on either backend:
 **B. Outcome analysis (weekly, or after 5+ new outcomes).** The analyst (reviewer model) receives: applications with outcomes, their critiques, the applicant's edits to drafts (diff between draft and submitted text, which shows what the applicant cares about), and dashboard metrics. It writes a report to `learning/reports/` and proposes an updated **playbook**: a short list (max ~25 items) of specific, evidence-backed guidance, for example "shortlisted statements open with a patient-facing example", "keep statements for Band 5 roles under 700 words", "always mention the applicant's IV certification for ward roles". Each playbook item records the evidence (which applications, how many) and a confidence level.
 
 **C. Feeding it back.** The drafter's prompt includes the current playbook as guidance, below the truthfulness rules. The playbook can only change style, structure, emphasis and which true facts to foreground; it can never introduce facts or override §1.2.
+
+**Built 2026-12-26 (Phase 8):** the overall score is worked out in code from the reviewer's marks. A draft gets its one revision when it scores under the threshold or the reviewer finds an unsupported statement; the better version is kept, and an unsupported statement blocks approval until the applicant confirms or removes it. The reviewer's comments are guidance to the drafter, never facts. The playbook's master copy is `learning/playbook.json`; `playbook.md` is the readable one. The limits on evidence (3 applications, 10 outcomes) are enforced in code, not left to the model.
 
 **Guardrails for the loop:**
 - Every playbook version is saved in `playbook_history/`; the web app shows a diff between versions and lets the applicant edit, pin, delete or roll back items. Applicant edits are never overwritten by the analyst; it can only suggest changes to pinned items.
@@ -408,6 +412,8 @@ Test uninstall right after install on a clean account, then check that nothing i
 - **macOS:** a launchd agent in `~/Library/LaunchAgents/` with `StartCalendarInterval`. launchd runs missed jobs when the Mac wakes.
 - **Linux:** a systemd user timer with `Persistent=true`; fall back to a crontab entry if systemd isn't available.
 - The scheduled command is the absolute path to the `tracpilot` executable with `run`, and its output goes to the log file.
+
+**Built 2026-12-26 (Phase 9):** one OS file lock covers runs and every command that opens the Trac browser. Each run has a log in `logs/runs/`. `tracpilot run --job <vacancy number>` handles a single job. `outcome.json` in each application folder holds its status history, so `doctor --rebuild-index` can rebuild the database.
 
 ### 11.4 README
 Write the README for a non-technical applicant: what it does, the install command, what the setup wizard asks, how the daily email/notification works, how to review and approve, what to do if it says "blocked", how to pause it, and how to uninstall. Include a short "Your responsibilities" section: they must check every application before approving it, because they are declaring it is true.

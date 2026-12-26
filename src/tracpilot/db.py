@@ -342,6 +342,8 @@ def upsert_job(conn: sqlite3.Connection, trac_ref: str, **fields: Any) -> tuple[
                 vals,
             )
             return int(cur.lastrowid), True
+        # A page that doesn't show something never wipes what another page said.
+        fields = {k: v for k, v in fields.items() if v is not None}
         if fields:
             sets = ", ".join(f"{k} = ?" for k in fields)
             conn.execute(f"UPDATE jobs SET {sets} WHERE id = ?", [*fields.values(), existing["id"]])
@@ -484,6 +486,21 @@ def finish_run(
 
 def last_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def playbook_version(conn: sqlite3.Connection) -> int | None:
+    """The playbook version drafts are written with now, or None if there isn't one."""
+    return conn.execute("SELECT MAX(version) FROM playbook_versions").fetchone()[0]
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
 
 
 # --------------------------------------------------------------------------- Trac session

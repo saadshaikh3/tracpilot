@@ -4,10 +4,9 @@ TracPilot finds new NHS jobs on Trac each day, drafts tailored applications from
 for you to review and approve, and keeps every application and its status in one folder on
 your own computer.
 
-> **Status: in development (Phase 7 of 10).** Setup, sign-in, search, importing past
-> applications, building the profile, reading jobs and forms, drafting, reviewing in the
-> browser and filling in the form on Trac work. Scheduled runs don't yet. The full end-user guide (install,
-> setup, daily use, uninstall) will be written in Phase 10.
+> **Status: in development (Phase 9 of 10).** The daily run, reviewing in the browser, sending
+> and the schedule are built. Starting and sending an application haven't been tried on the
+> real Trac site yet. The installers and the full end-user guide come in Phase 10.
 
 ## Developer quick start (Windows PowerShell)
 
@@ -20,6 +19,26 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+## The daily run
+
+`tracpilot run` looks for new jobs, reads their adverts, opens their forms on Trac, writes and
+reviews drafts, and sends the ones you approved. It ends with a notification that says what
+happened.
+
+- `tracpilot run --dry-run` never sends anything. `--job <vacancy number>` does one job.
+- `tracpilot schedule on` runs it every day at the times in your settings; `schedule off` stops it.
+- If Trac asks for a passcode, enter it in the window TracPilot opened. If nobody does, the run
+  ends as "blocked" and the next one tries again.
+- The first time Trac needs it, run `tracpilot setup --only privacy` to accept the employers'
+  privacy notices.
+
+## Insights
+
+Each draft is reviewed by a second model, and its comments are shown beside the draft. Once
+applications have outcomes, `tracpilot insights` (also part of the daily run) looks for patterns
+and keeps a short playbook that shapes later drafts. You can edit, pin, delete or roll back
+anything in it on the Insights page.
 
 ## Reviewing drafts
 

@@ -47,7 +47,10 @@
 <table><tbody>{% for r in rates %}<tr{% if r.small %} class="small"{% endif %}><td>{{ r.label }}</td><td class="nowrap num">{{ r.percent }}% <span class="muted">{{ r.part }} of {{ r.total }}</span></td></tr>{% endfor %}</tbody></table></section>
 {% endfor %}</div>
 
-{% if playbook %}<section class="panel"><h2>What's working</h2><pre>{{ playbook }}</pre></section>{% endif %}
+{% if playbook or report %}<section class="panel"><h2>Insights</h2>
+{% if report %}<p>{{ report }}</p>{% endif %}
+{% if playbook %}<ul>{% for item in playbook[:5] %}<li>{{ item.text }}</li>{% endfor %}</ul>{% endif %}
+<p><a href="/insights">See the playbook and the report</a></p></section>{% endif %}
 
 <h2>Latest applications</h2>
 <div class="scroll"><table><tbody>{% for a in recent %}<tr><td class="nowrap">{{ a.applied|when }}</td><td><a href="/application/{{ a.id }}">{{ a.title }}</a></td><td>{{ a.trust }}</td><td><span class="tag {{ a.status.value }}">{{ a.status.value|status_text }}</span></td></tr>{% endfor %}</tbody></table></div>
