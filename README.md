@@ -140,3 +140,7 @@ uv run ruff check .
 
 Set `TRACPILOT_HOME` to a folder to try TracPilot without touching your real setup.
 [CLAUDE.md](CLAUDE.md) holds the specification.
+
+## Licence
+
+[MIT](LICENSE). It comes with no warranty.
