@@ -80,6 +80,10 @@ def lock_file() -> Path:
     return state_dir() / "run.lock"
 
 
+def review_lock_file() -> Path:
+    return state_dir() / "review.lock"
+
+
 def site_changes_dir() -> Path:
     return log_dir() / "site-changes"
 

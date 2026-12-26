@@ -1,8 +1,4 @@
-"""Command-line interface (§4).
-
-Commands for later phases are registered now so `--help` shows the whole tool, but they
-exit with code 3 and say which phase adds them instead of pretending to work.
-"""
+"""Command-line interface (§4)."""
 
 from __future__ import annotations
 
@@ -28,8 +24,6 @@ from tracpilot import __version__, db, doctor, lock, paths, scheduler, secrets
 from tracpilot.config import Settings, SettingsError, load_settings, save_settings
 from tracpilot.run import TracUnavailable
 
-EXIT_NOT_BUILT = 3
-
 app = typer.Typer(
     name="tracpilot",
     help="Find NHS jobs on Trac, draft applications for your review, and track them.",
@@ -39,13 +33,6 @@ app = typer.Typer(
 )
 console = Console()
 err = Console(stderr=True)
-
-
-def _not_built(command: str, phase: int, what: str) -> None:
-    err.print(
-        f"[yellow]`tracpilot {command}` isn't built yet.[/] It arrives in Phase {phase} ({what})."
-    )
-    raise typer.Exit(EXIT_NOT_BUILT)
 
 
 def _layout_or_exit() -> paths.DataLayout:
@@ -89,8 +76,8 @@ this computer.
 and includes a declaration that its content is true, so you are responsible for checking
 each one before you approve it.
 
-[dim]This version covers the data folder, Claude access, Trac account and profile steps.
-Filters, notifications and schedule steps are added in later phases.[/]"""
+Setup takes about 20 minutes. You can stop at any point and run `tracpilot setup` again:
+what you already entered is kept, and pressing Enter keeps a value."""
 
 
 class SetupStep(StrEnum):
@@ -99,6 +86,11 @@ class SetupStep(StrEnum):
     trac = "trac"
     privacy = "privacy"
     profile = "profile"
+    filters = "filters"
+    writing = "writing"
+    notifications = "notifications"
+    schedule = "schedule"
+    submission = "submission"
 
 
 def _step_data(data_dir: Path | None, yes: bool) -> None:
@@ -601,6 +593,97 @@ def _step_profile(documents: Path | None) -> None:
         )
 
 
+_SETTINGS_STEPS = {
+    SetupStep.filters: "Job searches",
+    SetupStep.writing: "Writing",
+    SetupStep.notifications: "Notifications",
+    SetupStep.schedule: "Schedule",
+    SetupStep.submission: "Sending applications",
+}
+
+
+def _store_mail_password() -> bool:
+    key = secrets.SecretKey.SMTP_PASSWORD
+    try:
+        if secrets.has_secret(key) and not Confirm.ask(
+            "A mail password is already in the keychain. Replace it?", default=False
+        ):
+            return True
+        value = Prompt.ask("Mail password (hidden as you type)", password=True)
+        if value:
+            secrets.set_secret(key, value)
+        return bool(value)
+    except secrets.KeychainError as exc:
+        err.print(f"[red]{exc}[/]")
+        return False
+
+
+def _step_settings(step: SetupStep) -> None:
+    import smtplib
+
+    from playwright.sync_api import Error as BrowserError
+
+    from tracpilot import notify, setup_steps
+    from tracpilot.profile.review import RichAsker
+    from tracpilot.trac import session
+
+    console.rule(_SETTINGS_STEPS[step])
+    layout, settings = _settings_for_edit()
+    asker = RichAsker(console)
+
+    def test_email() -> str:
+        try:
+            notify.email(settings.notifications.email, "TracPilot test", "Email works.")
+        except (OSError, smtplib.SMTPException) as exc:
+            return f"The email couldn't be sent ({type(exc).__name__}). Check the details."
+        return "Sent. Check your inbox."
+
+    if step is SetupStep.filters:
+        setup_steps.step_filters(
+            asker,
+            settings,
+            lambda: _public_browser(settings, layout, "tracpilot setup"),
+            (BrowserError, session.BlockDetected, session.SiteChanged, lock.AlreadyRunning),
+        )
+    elif step is SetupStep.writing:
+        setup_steps.step_writing(asker, settings)
+    elif step is SetupStep.notifications:
+        setup_steps.step_notifications(asker, settings, _store_mail_password, test_email)
+    elif step is SetupStep.schedule:
+        wanted = setup_steps.step_schedule(asker, settings)
+        try:
+            if wanted:
+                scheduler.install(settings.schedule)
+            else:
+                scheduler.remove()
+            settings.schedule.enabled = wanted
+        except scheduler.ScheduleError as exc:
+            err.print(f"[red]{exc}[/] Try `tracpilot schedule on` later.")
+    else:
+        setup_steps.step_submission(asker, settings)
+    save_settings(settings, layout.settings_file)
+    console.print("[green]Saved.[/]")
+
+
+def _summary() -> None:
+    layout, s = _settings_for_edit()
+    console.rule("Summary")
+    rows = [
+        ("Data folder", str(layout.root)),
+        ("Claude", "Claude Code" if s.backend == "claude_code" else "API key"),
+        ("Job searches", ", ".join(f.name for f in s.filters) or "none yet"),
+        (
+            "Runs",
+            "every day at " + ", ".join(s.schedule.times) if s.schedule.enabled else "by hand",
+        ),
+        ("Sending", "automatic" if s.auto_submit else "after you approve"),
+        ("Starting applications", "yes" if s.trac_privacy_accepted else "no: privacy not accepted"),
+        ("Email", s.notifications.email.to_address if s.notifications.email else "off"),
+    ]
+    for name, value in rows:
+        console.print(f"[bold]{name}:[/] {value}", highlight=False)
+
+
 @app.command()
 def setup(
     data_dir: Path | None = typer.Option(
@@ -609,7 +692,7 @@ def setup(
     only: list[SetupStep] | None = typer.Option(
         None,
         "--only",
-        help="Run only these steps (repeatable): data, claude, trac, privacy, profile.",
+        help=f"Run only these steps (repeatable): {', '.join(SetupStep)}.",
     ),
     documents: Path | None = typer.Option(
         None, "--documents", "--cv", help="Use this CV file or documents folder without asking."
@@ -631,8 +714,19 @@ def setup(
     if SetupStep.privacy in steps:
         _step_privacy()
     if SetupStep.profile in steps:
-        _step_profile(documents)
-    console.print("Next: run [bold]tracpilot doctor[/] to check everything.")
+        try:
+            _step_profile(documents)
+        except typer.Exit:
+            if only:
+                raise
+            console.print("Your profile isn't finished. The other steps can still be done now.")
+    for step in (s for s in _SETTINGS_STEPS if s in steps):
+        _step_settings(step)
+    if only:
+        console.print("Next: run [bold]tracpilot doctor[/] to check everything.")
+        return
+    _summary()
+    doctor_cmd(rebuild_index=False, offline=False)
 
 
 # --------------------------------------------------------------------------- pipeline stubs
@@ -719,7 +813,8 @@ def review() -> None:
         settings = load_settings(layout.settings_file)
         return _signed_in_trac(settings, layout, "tracpilot review", notify=notify)
 
-    server.serve(layout, ready, trac)
+    with lock.marked(paths.review_lock_file()):
+        server.serve(layout, ready, trac)
 
 
 @app.command("dashboard", hidden=True)
@@ -1310,15 +1405,86 @@ def uninstall(
     keep_data: bool = typer.Option(False, "--keep-data", help="Keep the data folder."),
     yes: bool = typer.Option(False, "--yes", help="No prompts (keeps data unless --delete-data)."),
     delete_data: bool = typer.Option(False, "--delete-data", help="With --yes, delete data too."),
+    by_script: bool = typer.Option(False, "--by-script", hidden=True),
 ) -> None:
     """Remove TracPilot completely from this computer."""
-    _not_built("uninstall", 10, "installers and uninstallers")
+    from tracpilot import uninstall as remover
+
+    if keep_data and delete_data:
+        err.print("[red]Choose --keep-data or --delete-data, not both.[/]")
+        raise typer.Exit(2)
+    if not yes and not Confirm.ask(
+        "Remove TracPilot from this computer: its schedule, saved passwords, browser and settings?",
+        default=False,
+    ):
+        console.print("Nothing was removed.")
+        raise typer.Exit(4)
+    root = paths.read_data_dir()  # recorded in a file that is about to go
+    layout = paths.DataLayout(root) if root and root.is_dir() else None
+    delete = delete_data
+    if layout and not yes and not keep_data and not delete_data:
+        console.print(
+            f"\nYour CV, profile and every application are in {layout.root}. Deleting them can't"
+            " be undone."
+        )
+        delete = Confirm.ask("Delete them too?", default=False)
+    if layout and delete and not yes and Confirm.ask("Save a zip of them on your Desktop first?"):
+        import platformdirs
+
+        name = f"tracpilot-backup-{datetime.now():%Y%m%d-%H%M%S}.zip"
+        dest = Path(platformdirs.user_desktop_dir()) / name
+        _export_zip(layout, dest)
+        console.print(f"Saved {dest}")
+
+    result = remover.Checklist()
+    remover.clean(result)
+    if layout and delete:
+        try:
+            left = remover.remove_data(layout)
+            result.removed.append(f"Your data in {layout.root}")
+            if left:
+                result.kept.append(f"{layout.root}: files that aren't TracPilot's")
+        except OSError as exc:
+            result.failed.append(f"Your data in {layout.root}: {exc}")
+    elif layout:
+        result.kept.append(f"Your data in {layout.root}")
+    result.kept.append("uv and Claude Code, which other programs may use")
+    if by_script:
+        pass  # the script removes the program once this has ended
+    elif remover.installed_by_uv():
+        try:
+            result.removed.append(remover.remove_program())
+        except (OSError, RuntimeError) as exc:
+            result.failed.append(f"The program: {exc}")
+    else:
+        result.kept.append("the program, because it wasn't installed by the installer")
+
+    for title, style, items in (
+        ("Removed", "green", result.removed),
+        ("Kept", "yellow", result.kept),
+        ("Couldn't be removed", "red", result.failed),
+    ):
+        if items:
+            console.print(f"[bold {style}]{title}:[/]")
+            for item in items:
+                console.print(f"  - {item}", markup=False)
+    if result.failed:
+        raise typer.Exit(1)
 
 
 @app.command("self-update")
 def self_update() -> None:
     """Upgrade TracPilot to the latest release."""
-    _not_built("self-update", 10, "installers")
+    from tracpilot import uninstall as remover
+
+    if not remover.installed_by_uv():
+        err.print("This copy wasn't installed by the installer. Update it where it came from.")
+        raise typer.Exit(1)
+    if lock.holder(paths.lock_file()) or lock.holder(paths.review_lock_file()):
+        err.print("[yellow]TracPilot is working. Close it or wait for the run to finish first.[/]")
+        raise typer.Exit(1)
+    console.print("Updating TracPilot...")
+    raise typer.Exit(remover.update())
 
 
 # --------------------------------------------------------------------------- status

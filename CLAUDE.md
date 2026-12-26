@@ -408,6 +408,8 @@ The uninstall scripts call `tracpilot uninstall` if it's still installed, then c
 
 Test uninstall right after install on a clean account, then check that nothing is left (no scheduled task, no keychain entries, no app folders).
 
+**Built 2026-12-26 (Phase 10):** the installers download GitHub's zip of the latest release (or of `main` while there is no release), so git isn't needed. A running program can't delete or replace itself on Windows, so the scripts, or a helper window that waits for TracPilot to end, do that part; `self-update` runs the installer again without setup. Uninstall deletes only TracPilot's own files from the data folder, in case the applicant chose a folder with other things in it. Options for `uninstall.ps1` go in `$env:TRACPILOT_UNINSTALL`. Install, reinstall, uninstall and uninstall of a broken copy were tested on Windows in separate folders; the Mac and Linux scripts have only been syntax-checked.
+
 ### 11.3 Scheduling per OS
 - **Windows:** `schtasks` task running as the current user, "run as soon as possible after a missed start" enabled, only when the user is logged on (keychain access needs the user session).
 - **macOS:** a launchd agent in `~/Library/LaunchAgents/` with `StartCalendarInterval`. launchd runs missed jobs when the Mac wakes.

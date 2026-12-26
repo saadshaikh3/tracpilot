@@ -1,67 +1,142 @@
 # TracPilot
 
-TracPilot finds new NHS jobs on Trac each day, drafts tailored applications from your CV
-for you to review and approve, and keeps every application and its status in one folder on
-your own computer.
+TracPilot finds new NHS jobs on Trac, writes an application for each one from your own past
+applications or CV, and shows it to you. When you approve it, TracPilot fills in the form on
+Trac and sends it. Everything it knows about you stays in one folder on your computer.
 
-> **Status: in development (Phase 9 of 10).** The daily run, reviewing in the browser, sending
-> and the schedule are built. Starting and sending an application haven't been tried on the
-> real Trac site yet. The installers and the full end-user guide come in Phase 10.
+> **Early version.** Sending has been tested against copies of Trac's form, but not yet on the
+> live site. Check your first application on Trac after TracPilot has sent it.
 
-## Developer quick start (Windows PowerShell)
+## What you need
+
+- A Windows, Mac or Linux computer, and your own Trac account.
+- Claude: a Pro or Max subscription with [Claude Code](https://claude.com/claude-code), or an
+  API key from console.anthropic.com. An API key is billed separately.
+- At least one application you have already sent through Trac, or a CV.
+
+## Install
+
+**Windows:** open PowerShell (press Start and type "PowerShell"), paste this and press Enter:
 
 ```powershell
-uv sync
-uv run tracpilot --help
-uv run tracpilot setup
-uv run tracpilot doctor
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
+irm https://raw.githubusercontent.com/saadshaikh3/tracpilot/main/install.ps1 | iex
 ```
 
-## The daily run
+**Mac or Linux:** open Terminal, paste this and press Enter:
 
-`tracpilot run` looks for new jobs, reads their adverts, opens their forms on Trac, writes and
-reviews drafts, and sends the ones you approved. It ends with a notification that says what
-happened.
+```sh
+curl -LsSf https://raw.githubusercontent.com/saadshaikh3/tracpilot/main/install.sh | sh
+```
 
-- `tracpilot run --dry-run` never sends anything. `--job <vacancy number>` does one job.
-- `tracpilot schedule on` runs it every day at the times in your settings; `schedule off` stops it.
-- If Trac asks for a passcode, enter it in the window TracPilot opened. If nobody does, the run
-  ends as "blocked" and the next one tries again.
-- The first time Trac needs it, run `tracpilot setup --only privacy` to accept the employers'
-  privacy notices.
+You don't need an administrator password. Setup starts when the installation has finished.
 
-## Insights
+## Setup
 
-Each draft is reviewed by a second model, and its comments are shown beside the draft. Once
-applications have outcomes, `tracpilot insights` (also part of the daily run) looks for patterns
-and keeps a short playbook that shapes later drafts. You can edit, pin, delete or roll back
-anything in it on the Insights page.
+Setup takes about 20 minutes. You can stop at any point and run `tracpilot setup` again; press
+Enter to keep what you entered before. It asks for:
 
-## Reviewing drafts
+1. **A folder for your data.** The suggested one is fine.
+2. **Claude.** Your subscription or an API key.
+3. **Your Trac email and password.** They are kept in your computer's own password store.
+4. **Privacy notices.** Whether TracPilot may accept each employer's notice for you. It can't
+   start applications without this.
+5. **Your profile.** TracPilot reads your past applications or CV and shows you what it found.
+   Check it carefully: only what is in it is used in applications.
+6. **Job searches.** The jobs you want: keywords, grades, places.
+7. **Writing, notifications and the times it should run.**
+8. **Sending.** By default nothing is sent until you approve it.
 
-`tracpilot review` opens a page in your browser with the drafts waiting for you, a dashboard
-and a list of all your applications. Only the browser it opens can see it, and it closes when
-you press Ctrl+C.
+To change one part later, run for example `tracpilot setup --only filters`. The parts are
+`data`, `claude`, `trac`, `privacy`, `profile`, `filters`, `writing`, `notifications`,
+`schedule` and `submission`.
 
-- Answer the questions TracPilot couldn't answer from your profile. Most answers are saved and
-  reused; questions about how the application was written are asked every time.
-- Edit anything, or ask for a new version and say what should change.
-- Approve only when you have read all of it. A later change needs a new approval.
+## Every day
 
-## Sending an application
+TracPilot runs at the times you chose, while you are signed in to your computer. You'll see a
+browser window open and work by itself. Afterwards a notification says what it found and what
+is waiting for you.
 
-"Send this application" on an approved draft (or `tracpilot submit --id <vacancy number>`)
-opens Trac in a window, fills in the form and saves it. It stops if anything on Trac isn't what
-you approved. It then sends the application by itself, so you don't need to be there. If Trac's last step
-isn't one TracPilot knows, it asks you to finish it in the window. `--fill-only` fills in the form without
-going to that last step.
+To read your drafts, run:
 
-`tracpilot sync-status` updates the dashboard from your Trac account.
+```sh
+tracpilot review
+```
+
+A page opens in your browser. Only you can see it. For each draft:
+
+1. **Answer the questions.** TracPilot asks what it can't find in your profile or your past
+   applications. It remembers your answers. Questions about whether AI helped to write the
+   application are always asked again, and only you can answer them.
+2. **Read all of it.** Edit anything, or ask for a new version and say what should change.
+3. **Approve it.** The next run sends it, or press "Send this application" to send it now. You
+   don't need to be there. If you change it later, it needs a new approval.
+
+The same page has a dashboard of all your applications and their results. Under **Insights** is
+a short list of what TracPilot has learned from them, which you can change.
+
+To start a run yourself, use `tracpilot run`. Add `--dry-run` to be sure nothing is sent.
+
+## If something needs you
+
+**Trac asks for a code.** Trac sometimes emails you a passcode, often about once a day. Type it
+in the window TracPilot opened. It waits 30 minutes. If you miss it, the run ends as "blocked"
+and the next one tries again. New jobs are still found, but nothing can be sent until a code
+has been entered.
+
+**It says "blocked".** Run `tracpilot login --headed`, and sign in or complete the check in the
+window. TracPilot never tries to get around these checks.
+
+**Trac's last step isn't one TracPilot knows.** It asks you to finish it in the window, and
+your application stays filled in and approved.
+
+**Anything else.** `tracpilot doctor` checks everything and says how to fix what's wrong.
+`tracpilot status` shows the last run and the next one.
+
+## Pause, update, back up, remove
+
+- Pause the daily runs: `tracpilot schedule off`. Start them again: `tracpilot schedule on`.
+- Update: `tracpilot self-update`
+- Back up all your data to one file: `tracpilot export`
+- Remove TracPilot, on Windows:
+
+```powershell
+irm https://raw.githubusercontent.com/saadshaikh3/tracpilot/main/uninstall.ps1 | iex
+```
+
+On Mac or Linux:
+
+```sh
+curl -LsSf https://raw.githubusercontent.com/saadshaikh3/tracpilot/main/uninstall.sh | sh
+```
+
+It asks before deleting your applications and profile, and offers to save a copy first.
+
+## Your information
+
+Your data stays on your computer. TracPilot connects only to:
+
+- Trac and its job board.
+- Claude, which receives your profile, past applications and the job adverts to write drafts.
+- Your own mail server, if you turn on email summaries.
+- GitHub, when you install or update.
 
 ## Your responsibilities
 
-Every application TracPilot submits is submitted in your name and includes a declaration
-that its content is true. Check every draft before approving it.
+Every application is sent in your name and declares that its content is true. TracPilot can
+make mistakes. Check every draft before you approve it, including answers it reused from an
+earlier application, because they may have changed since.
+
+You can choose to have applications sent without reading them first. You are then still
+responsible for everything in them.
+
+## For developers
+
+```sh
+uv sync
+uv run tracpilot --help
+uv run pytest
+uv run ruff check .
+```
+
+Set `TRACPILOT_HOME` to a folder to try TracPilot without touching your real setup.
+[CLAUDE.md](CLAUDE.md) holds the specification.

@@ -78,6 +78,8 @@ def install(command: str, schedule: Schedule) -> None:
 
 
 def installed() -> bool:
+    if os.environ.get(paths.HOME_ENV):  # a separate setup never has one; leave the real one
+        return False
     return run_tool(["schtasks", "/Query", "/TN", NAME]).returncode == 0
 
 

@@ -3,11 +3,10 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import pytest
 from typer.testing import CliRunner
 
 from tracpilot import db, doctor, paths
-from tracpilot.cli import EXIT_NOT_BUILT, app
+from tracpilot.cli import app
 
 runner = CliRunner()
 
@@ -47,19 +46,6 @@ def test_version() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
     assert result.output.startswith("tracpilot ")
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["uninstall", "--keep-data"],
-        ["self-update"],
-    ],
-)
-def test_unbuilt_commands_fail_loudly(args: list[str]) -> None:
-    result = runner.invoke(app, args)
-    assert result.exit_code == EXIT_NOT_BUILT
-    assert "isn't built yet" in result.output
 
 
 def test_setup_creates_and_reuses_data_folder(data_dir: Path) -> None:

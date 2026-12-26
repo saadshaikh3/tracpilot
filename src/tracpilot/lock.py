@@ -11,6 +11,7 @@ import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import IO
 
 from tracpilot import paths
@@ -43,24 +44,65 @@ def _take(handle: IO[str]) -> None:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def _open(path: Path) -> IO[str]:
+    """Lock a file and write this process's ID in it. Raises OSError if it's taken."""
+    paths.ensure_private_dir(path.parent)
+    handle = open(path, "a+", encoding="utf-8")  # noqa: SIM115
+    try:
+        _take(handle)
+    except OSError:
+        handle.close()
+        raise
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
+def _release(handle: IO[str]) -> None:
+    handle.seek(0)
+    handle.truncate()
+    handle.close()  # frees the lock
+
+
+def holder(path: Path) -> int | None:
+    """The process that holds a lock now, or None."""
+    if not path.exists():
+        return None
+    try:
+        with open(path, "a+", encoding="utf-8") as handle:
+            _take(handle)
+        return None
+    except OSError:
+        text = path.read_text(encoding="utf-8").strip()
+        return int(text) if text.isdigit() else None
+
+
+@contextmanager
+def marked(path: Path) -> Iterator[None]:
+    """Note that this process is running, so that uninstall can stop it."""
+    try:
+        handle = _open(path)
+    except OSError:  # another window has it
+        yield
+        return
+    try:
+        yield
+    finally:
+        _release(handle)
+
+
 @contextmanager
 def hold() -> Iterator[None]:
     """Hold the lock, or raise AlreadyRunning. A run may open the browser while it holds it."""
     global _holders, _file
     with _inside:
         if _holders == 0:
-            path = paths.lock_file()
-            paths.ensure_private_dir(path.parent)
-            handle = open(path, "a+", encoding="utf-8")  # noqa: SIM115
             try:
-                _take(handle)
+                handle = _open(paths.lock_file())
             except OSError:
-                handle.close()
                 raise AlreadyRunning from None
-            handle.seek(0)
-            handle.truncate()
-            handle.write(str(os.getpid()))
-            handle.flush()
             _file = handle
         _holders += 1
     try:
@@ -69,7 +111,5 @@ def hold() -> Iterator[None]:
         with _inside:
             _holders -= 1
             if _holders == 0 and _file:
-                _file.seek(0)
-                _file.truncate()
-                _file.close()  # frees the lock
+                _release(_file)
                 _file = None
