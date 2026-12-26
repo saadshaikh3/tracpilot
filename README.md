@@ -55,7 +55,8 @@ you press Ctrl+C.
 
 "Send this application" on an approved draft (or `tracpilot submit --id <vacancy number>`)
 opens Trac in a window, fills in the form and saves it. It stops if anything on Trac isn't what
-you approved. You press Trac's final button yourself. `--fill-only` fills in the form without
+you approved. It then sends the application by itself, so you don't need to be there. If Trac's last step
+isn't one TracPilot knows, it asks you to finish it in the window. `--fill-only` fills in the form without
 going to that last step.
 
 `tracpilot sync-status` updates the dashboard from your Trac account.

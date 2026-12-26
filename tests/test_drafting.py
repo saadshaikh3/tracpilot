@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 import pytest
 
 from tracpilot import db, paths
 from tracpilot.config import Settings, WritingPreferences
-from tracpilot.drafting import drafter, prompts, questions, retrieval, validate
+from tracpilot.drafting import drafter, edit, past_answers, prompts, questions, retrieval, validate
 from tracpilot.drafting.backends.base import Generation
 from tracpilot.drafting.models import Claim
 from tracpilot.profile import answers
@@ -267,3 +268,63 @@ def test_draft_command(layout, monkeypatch) -> None:
     assert "4 questions for you, 0 points to check" in result.output
     result = CliRunner().invoke(app, ["dev-draft", "999"])
     assert result.exit_code == 1 and "hasn't been read" in result.output
+
+
+# --------------------------------------------------------------------------- past applications
+
+
+def past(layout, day: str, text: str) -> None:
+    copy = layout.applications / f"{day}_trust_job_1" / "trac_copy"
+    copy.mkdir(parents=True)
+    (copy / "application.md").write_text(text, "utf-8")
+
+
+def lookup(layout, *extra: FormField) -> dict[str, tuple[str, str]]:
+    schema = form()
+    schema.sections[0].fields += extra
+    found = past_answers.find(layout, schema, date(2026, 12, 26))
+    return {k: (v.answer, v.given.isoformat()) for k, v in found.items()}
+
+
+CONVICTIONS = "Do you have any criminal\nconvictions?\n"
+
+
+def test_newest_answer_to_the_same_question_is_reused(layout) -> None:
+    past(layout, "2026-05-01", CONVICTIONS + "Yes\n")
+    past(layout, "2026-10-01", "Page 3\n" + CONVICTIONS + "No\nNext question?\nYes\n")
+    past(layout, "2026-11-01", "Do you have any criminal convictions? or cautions\nYes\n")
+    assert lookup(layout) == {"conv": ("No", "2026-10-01")}
+
+
+def test_past_answers_that_are_not_certain_are_left_to_the_applicant(layout) -> None:
+    ftp = "Are you subject to a fitness to practise investigation?\n"
+    past(layout, "2026-10-01", CONVICTIONS + "No\n" + CONVICTIONS + "Yes\n" + ftp + "Pending\n")
+    past(layout, "2025-10-01", ftp + "No\n")  # over a year old
+    past(
+        layout,
+        "2026-09-01",
+        "Did you use AI to write this application?\nNo\n"
+        "Are you related to anyone at this trust?\nNo\nDo you consent to health checks?\nYes\n",
+    )
+    asked = [
+        field("rel", "Are you related to anyone at this trust?", "select", options=YES_NO),
+        field("con", "Do you consent to health checks?", "select", options=YES_NO),
+    ]
+    assert lookup(layout, *asked) == {}
+
+
+def test_a_corrected_past_answer_is_the_one_used_later(layout) -> None:
+    past(layout, "2026-10-01", CONVICTIONS + "No\n")
+    result, _, _ = draft(layout, Model(output("I treated acutely unwell adults.")))
+    value = next(v for v in result.values if v.field_id == "conv")
+    assert (value.shown, value.origin, str(value.given)) == (
+        "No",
+        "past_application",
+        "2026-10-01",
+    )
+    assert "conv" not in [q.field_id for q in result.missing_info]
+    with db.open_db(layout.db_path) as conn:
+        space = edit.open_draft(layout, conn, "555")
+        edit.set_value(space, "conv", "Yes")
+        space.save()
+        assert answers.load(layout.answers_json)[answers.key(value.label)] == "Yes"

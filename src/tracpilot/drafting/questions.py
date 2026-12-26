@@ -4,11 +4,16 @@ or only the applicant."""
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from tracpilot.drafting.models import FieldValue, MissingInfo
 from tracpilot.profile import answers as saved_answers
 from tracpilot.trac.form_reader import FormField, FormSchema
+
+if TYPE_CHECKING:
+    from tracpilot.drafting.past_answers import PastAnswer
 
 # §1.8: how an application was written is always the applicant's own answer.
 START_SECTION = "Questions before the form opens"
@@ -74,8 +79,13 @@ def to_value(item: FormField, answer: str) -> str | None:
     return option.value if option else None
 
 
-def plan(form: FormSchema, given: dict[str, str]) -> Plan:
+def plan(
+    form: FormSchema, given: dict[str, str], earlier: Mapping[str, PastAnswer] | None = None
+) -> Plan:
+    """``given`` holds saved answers by question, ``earlier`` those from past applications by
+    field ID. A saved answer wins: the applicant gave it to TracPilot itself."""
     out = Plan()
+    earlier = earlier or {}
     statement = statement_field(form)
     previous: str | None = None  # the answer to the question just before
     for item in form.fields:
@@ -94,6 +104,10 @@ def plan(form: FormSchema, given: dict[str, str]) -> Plan:
         elif value:
             previous = shown(item, value)
             _add(out, item, value, "saved_answer")
+        elif (past := earlier.get(item.id)) and (value := to_value(item, past.answer)):
+            previous = shown(item, value)
+            _add(out, item, value, "past_application")
+            out.values[-1].given = past.given
         elif is_start_question(item):
             out.missing.append(MissingInfo(field_id=item.id, question=item.label))
             previous = None

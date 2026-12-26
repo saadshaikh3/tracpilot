@@ -33,7 +33,7 @@ from tracpilot.trac.selectors import APPLICATION_PAGE
 from tracpilot.trac.session import mask_locators, save_evidence
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page
+    from playwright.sync_api import Dialog, Locator, Page
 
     from tracpilot.trac.session import Navigator
 
@@ -43,7 +43,7 @@ class CannotSubmit(RuntimeError):
 
 
 class NotPressed(CannotSubmit):
-    """Everything is filled in, but nobody pressed Trac's last button."""
+    """Everything is filled in, but Trac's last step wasn't finished."""
 
 
 class AlreadySent(RuntimeError):
@@ -305,6 +305,45 @@ def read_status(nav: Navigator, application_id: str) -> str | None:
     return header_status(nav.page.content())
 
 
+# Buttons on show, with their text and how many questions their form or window still asks.
+_BUTTONS = """els => {
+  const seen = e => e.checkVisibility({visibilityProperty: true, opacityProperty: true});
+  return els.map((e, i) => {
+    const box = e.form || e.closest('.modal, [role=dialog]') || document.querySelector('main');
+    const asks = [...(box || document).querySelectorAll('input, select, textarea')].filter(q =>
+      seen(q) && !['button', 'submit', 'reset', 'image', 'hidden'].includes(q.type));
+    return {index: i, id: e.id, text: e.value || e.textContent, asks: asks.length,
+            ready: seen(e) && !e.disabled};
+  }).filter(b => b.ready); }"""
+_ANY_BUTTON = "input[type=submit], input[type=button], button"
+
+
+def last_button(page: Page) -> Locator | None:
+    """The one button that sends the application, or None if that isn't certain.
+
+    A step that asks anything (a new declaration, say) is left to a person: the applicant
+    hasn't approved it.
+    """
+    found = [
+        b
+        for b in page.locator(_ANY_BUTTON).evaluate_all(_BUTTONS)
+        if not b["id"].endswith(".SubmitEntireApp")
+        and APP.last_button_text.fullmatch(" ".join((b["text"] or "").split()))
+    ]
+    if len(found) != 1 or found[0]["asks"]:
+        return None
+    return page.locator(_ANY_BUTTON).nth(found[0]["index"])
+
+
+def _accept_if_sending(dialog: Dialog) -> None:
+    """Trac may ask "are you sure?" in the browser's own box."""
+    sure = dialog.type == "confirm" and re.search(r"\b(?:submit|send)", dialog.message, re.I)
+    if sure:
+        dialog.accept()
+    else:
+        dialog.dismiss()
+
+
 def send(
     nav: Navigator,
     application_id: str,
@@ -313,25 +352,26 @@ def send(
     *,
     wait_seconds: float,
     poll_seconds: float = 2.0,
+    find_seconds: float = 30,
+    after_seconds: float = 90,
 ) -> AppStatus:
-    """Open Trac's submit step and wait for the applicant to finish it. Returns the status.
+    """Send the application the applicant approved. Returns its status on Trac.
 
-    "Submit application" is pressed once and never again (§9). The step it opens hasn't been
-    seen yet, so its button is left to the person at the window, and the pages are kept so
-    that it can be added to selectors.py.
+    "Submit application" and the last button on the step it opens are each pressed once and
+    never again (§9). If that step isn't what we expect, the person at the window can finish
+    it. Its pages are kept either way, and only Trac's own status says whether it was sent.
     """
     page = nav.page
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     evidence = paths.site_changes_dir() / f"{stamp}-submit-step"
     before = page_state(page)
     nav.pause()
+    page.on("dialog", _accept_if_sending)
     page.locator(APP.submit_button).click()
-    (nav.notify or say)(
-        "The application is filled in. Read it in the TracPilot browser window, then press"
-        f" Trac's last button there to send it. Waiting up to {round(wait_seconds / 60)} minutes."
-    )
     deadline = time.monotonic() + wait_seconds
+    look_until = time.monotonic() + min(find_seconds, wait_seconds)
     seen, count = before, 0
+    pressed = asked = False
     while time.monotonic() < deadline:
         try:
             page.wait_for_timeout(int(poll_seconds * 1000))
@@ -339,6 +379,20 @@ def send(
             if now not in (seen, "busy"):
                 seen, count = now, count + 1
                 save_evidence(page, evidence, f"{count:02d}")
+            elif now != "busy" and not pressed and not asked:  # the page has settled
+                if button := last_button(page):
+                    screenshot(page, shots, "95-last-step")
+                    say("Pressing Trac's last button")
+                    pressed = True
+                    deadline = min(deadline, time.monotonic() + after_seconds)
+                    button.click()
+                elif time.monotonic() > look_until:
+                    asked = True
+                    (nav.notify or say)(
+                        "The application is filled in, but Trac's last step isn't one TracPilot"
+                        " knows. Finish it in the TracPilot browser window. Waiting up to"
+                        f" {round(wait_seconds / 60)} minutes."
+                    )
             wording = header_status(page.content())
             text = page.inner_text("body")
         except BrowserError:
@@ -356,8 +410,8 @@ def send(
         screenshot(page, shots, "99-confirmation")
         return status
     if (wording or "").casefold() == "draft":
+        why = "Trac didn't accept it" if pressed else "Trac's last step wasn't finished"
         raise NotPressed(
-            "Not sent: Trac's last button wasn't pressed. It is filled in and still approved, so"
-            " you can send it again."
+            f"Not sent: {why}. It is filled in and still approved, so it can be sent again."
         )
     raise CannotSubmit(f"The application wasn't sent: Trac lists it as '{wording}'.")

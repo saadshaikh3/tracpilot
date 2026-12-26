@@ -37,7 +37,7 @@ class Trac:
         self.marked = self.sent = False
         self.status = "Draft"
         self.vacancy = "555"
-        self.confirms = True  # the applicant presses the last button
+        self.last_step = "button"  # or "person", "asks", "two", "dialog", "nobody"
         self.refuses = ""  # a section Trac won't save
         self.extra = ""  # a question added since the form was read
         self.posts: list[str] = []
@@ -111,7 +111,17 @@ class Trac:
             )
         everything = self.complete == set(self.sections())
         off = "" if everything and self.marked else "disabled"
-        confirm = "setTimeout(() => document.getElementById('last').submit(), 300);"
+        step = {
+            "button": '<input type="submit" value="Submit application">',
+            "asks": '<label><input type="checkbox" name="new"> I also agree</label>'
+            "<button>Submit</button>",
+            "two": "<button>Submit</button><button>Send application</button>",
+        }.get(self.last_step, "")
+        after = {
+            "person": "setTimeout(() => document.getElementById('last').submit(), 6000);",
+            "dialog": "if (confirm('Submit this application?'))"
+            " document.getElementById('last').submit();",
+        }.get(self.last_step, "")
         return f"""<main id="main-content"><div class="application-header">
 <div class="desktop-status"><span class="status">Application status: {self.status}</span></div>
 <span class="reference">Ref: 229-MED-{self.vacancy}</span>
@@ -124,8 +134,8 @@ function show(name) {{
   document.getElementById('open').innerHTML = document.getElementById('t-' + name).textContent; }}
 function last() {{
   document.getElementById('open').innerHTML = '<p>Send it?</p><form id="last" method="post" '
-    + 'action="/application/{APP_ID}?opened=1"><input name="confirm" value="1"></form>';
-  {confirm if self.confirms else ""} }}
+    + 'action="/application/{APP_ID}?opened=1"><input type="hidden" name="confirm">{step}</form>';
+  {after} }}
 {f"show('{self.refuses}')" if error else ""}
 </script>"""
 
@@ -179,7 +189,7 @@ def run(layout, trac, *, send: bool = True, wait: float = 5):
         nav = Navigator(page, pause=no_pause, cookie_wait_ms=0)
         outcome = submission.submit_one(
             nav, layout, conn, "555", said.append,
-            send=send, wait_seconds=wait, section_wait=3, steady=0.2,
+            send=send, wait_seconds=wait, section_wait=3, steady=0.2, find_seconds=1,
         )  # fmt: skip
     return outcome, said
 
@@ -215,27 +225,39 @@ def test_fill_only_fills_what_is_missing_and_sends_nothing(approved, layout, tra
     assert run(layout, trac)[0].result == "not_sent" and trac.opened == 1
 
 
-def test_not_sent_until_the_last_button_is_pressed(approved, layout, trac) -> None:
-    trac.confirms = False
-    outcome, said = run(layout, trac, wait=2)
+def test_sends_after_the_browsers_own_question(approved, layout, trac) -> None:
+    trac.last_step = "dialog"
+    assert run(layout, trac)[0].result == "sent" and trac.opened == 1
+
+
+def test_a_person_can_finish_an_unknown_last_step(approved, layout, trac) -> None:
+    trac.last_step = "person"
+    outcome, said = run(layout, trac, wait=15)
+    assert outcome.result == "sent" and any("Finish it" in m for m in said)
+
+
+@pytest.mark.parametrize("step", ["nobody", "asks", "two"])
+def test_an_unknown_last_step_is_never_guessed(step, approved, layout, trac) -> None:
+    trac.last_step = step
+    outcome, said = run(layout, trac, wait=6)
     assert outcome.result == "waiting" and "still approved" in outcome.message
     assert status(layout) == "approved"  # so it can simply be tried again
-    assert any("press Trac's last button" in m for m in said)
+    assert any("Finish it in the TracPilot browser" in m for m in said)
     assert not trac.sent and row(layout)["submitted_at"] is None
 
 
 def test_closing_the_window_is_not_a_crash(approved, layout, trac) -> None:
-    trac.confirms = False
+    trac.last_step = "nobody"
     with offline_page(trac) as page, db.open_db(layout.db_path) as conn:
 
         def say(message: str) -> None:
-            if "last button" in message:
+            if "Finish it" in message:
                 page.close()
 
         nav = Navigator(page, pause=no_pause, cookie_wait_ms=0)
         outcome = submission.submit_one(
             nav, layout, conn, "555", say,
-            send=True, wait_seconds=5, section_wait=3, steady=0.2,
+            send=True, wait_seconds=8, section_wait=3, steady=0.2, find_seconds=1,
         )  # fmt: skip
     assert outcome.result == "failed" and "window was closed" in outcome.message
 

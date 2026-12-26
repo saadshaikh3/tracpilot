@@ -249,8 +249,14 @@ class ApplicationFormSelectors:
     field_error: str = ".invalid-feedback:not(.hide)"
     row_complete: str = "fieldset-complete"
     complete_buttons: str = "input[type='button'][id*='.Complete_Section_']"
-    # Opens one more step (Trac calls it "OpenSubmitApplication") that hasn't been seen yet.
+    # Opens one more step (Trac calls it "OpenSubmitApplication") that hasn't been seen yet, so
+    # its button is found by what it says (form_filler.last_button).
     submit_button: str = "input[type='button'][id$='.SubmitEntireApp']"
+    last_button_text: re.Pattern[str] = re.compile(
+        r"(?:yes,? )?(?:i )?(?:confirm|submit|send)(?: (?:and|&) (?:submit|send))?"
+        r"(?: (?:my|your|this|the))?(?: application)?(?: now)?",
+        re.IGNORECASE,
+    )
     # Placeholder wording. Only ends the wait: the summary page decides if it was sent.
     sent_text: re.Pattern[str] = re.compile(
         r"application (?:has been |was )?(?:successfully )?submitted"

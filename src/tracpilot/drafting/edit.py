@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from tracpilot import db
-from tracpilot.drafting import drafter, questions, validate
+from tracpilot.drafting import drafter, past_answers, questions, validate
 from tracpilot.drafting.models import ApplicationDraft, Claim, FieldValue, MissingInfo, Problem
 from tracpilot.profile import answers as saved_answers
 from tracpilot.trac.form_reader import FormField, FormSchema
@@ -67,7 +67,9 @@ def open_draft(layout: DataLayout, conn: sqlite3.Connection, vacancy_id: str) ->
 def refresh(space: Workspace) -> None:
     """Recompute the open questions and the checks from the draft as it is now."""
     draft, form = space.draft, space.form
-    plan = questions.plan(form, saved_answers.load(space.layout.answers_json))
+    plan = questions.plan(
+        form, saved_answers.load(space.layout.answers_json), past_answers.find(space.layout, form)
+    )
     box = space.statement_field
     on_form = {f.id for f in form.fields}
     kept = {
@@ -142,6 +144,8 @@ def set_value(space: Workspace, field_id: str, answer: str) -> None:
     current = next((v for v in space.draft.values if v.field_id == field_id), None)
     if current and current.value == value:
         return
+    if current and current.origin == "past_application":  # corrected, so never reuse the old one
+        saved_answers.save(space.layout.answers_json, item.label, answer)
     space.draft.values = [v for v in space.draft.values if v.field_id != field_id] + [
         FieldValue(
             field_id=field_id,

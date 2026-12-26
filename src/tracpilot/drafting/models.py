@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,7 +54,10 @@ class FieldValue(BaseModel):
     label: str
     value: str  # what Trac expects: text, or the option's value
     shown: str  # what the applicant reads
-    origin: Literal["trac", "saved_answer", "drafted", "not_applicable", "applicant"]
+    origin: Literal[
+        "trac", "saved_answer", "past_application", "drafted", "not_applicable", "applicant"
+    ]
+    given: date | None = None  # when, for an answer from a past application
 
 
 class Problem(BaseModel):

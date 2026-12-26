@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tracpilot import db, paths
-from tracpilot.drafting import prompts, questions, retrieval, validate
+from tracpilot.drafting import past_answers, prompts, questions, retrieval, validate
 from tracpilot.drafting.backends.base import generate_validated
 from tracpilot.drafting.models import ApplicationDraft, DraftOutput, FieldValue, Problem
 from tracpilot.profile import answers as saved_answers
@@ -237,7 +237,9 @@ def draft_application(
     material = gather(layout, conn, job)
     form, was_read = load_form(job)
     before = load_draft(job.folder)
-    plan = questions.plan(form, saved_answers.load(layout.answers_json))
+    plan = questions.plan(
+        form, saved_answers.load(layout.answers_json), past_answers.find(layout, form)
+    )
     if before:  # the applicant's own answers stay, whatever is rewritten
         on_form = {f.id for f in form.fields}
         own = {

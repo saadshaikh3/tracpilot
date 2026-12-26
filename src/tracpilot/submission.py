@@ -97,6 +97,7 @@ def submit_one(
     wait_seconds: float = 1800,
     section_wait: float = 20,
     steady: float = 1.5,
+    find_seconds: float = 30,
 ) -> Outcome:
     """Fill in one approved application on Trac and, with ``send``, submit it."""
     row = conn.execute(
@@ -125,7 +126,9 @@ def submit_one(
         form_filler.fill_application(nav, application_id, vacancy_id, approved, shots, say)
         if not send:
             return Outcome("filled", "Filled in and saved on Trac. Not submitted.")
-        status = form_filler.send(nav, application_id, shots, say, wait_seconds=wait_seconds)
+        status = form_filler.send(
+            nav, application_id, shots, say, wait_seconds=wait_seconds, find_seconds=find_seconds
+        )
     except AlreadySent as exc:
         _record_sent(space, app_id, application_id, exc.status, str(exc))
         return Outcome("sent", str(exc))

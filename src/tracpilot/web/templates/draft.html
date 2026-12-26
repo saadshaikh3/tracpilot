@@ -79,7 +79,8 @@
   <h2>Other answers</h2>
   {% for v in own %}
   <div class="question"><label for="value:{{ v.field_id }}">{{ v.label }}</label>
-  {% if editable %}{{ answer_input(items.get(v.field_id), "value:" ~ v.field_id, v.shown) }}{% else %}<p>{{ v.shown }}</p>{% endif %}</div>
+  {% if editable %}{{ answer_input(items.get(v.field_id), "value:" ~ v.field_id, v.shown) }}{% else %}<p>{{ v.shown }}</p>{% endif %}
+  {% if v.given %}<p class="muted">You gave this answer in your application of {{ v.given.isoformat()|when }}. Change it if it's no longer true.</p>{% endif %}</div>
   {% endfor %}{% endif %}
   {% if editable %}<button>Save changes</button>{% endif %}
   </form>
@@ -104,7 +105,7 @@
     <p>You approved this on {{ draft.approved_at|when }}. Changing it means approving it again.</p>
     {% if can_send %}
     <form method="post" action="/review/{{ job.vacancy_id }}/send">
-    <p>TracPilot opens Trac in its own window, fills in the form and shows you the last step. You press Trac's final button yourself.</p>
+    <p>TracPilot opens Trac in its own window, fills in the form and sends it. You don't need to be there, unless Trac asks for a passcode.</p>
     <button class="primary"{% if sending.running %} disabled{% endif %}>Send this application</button></form>
     {% else %}<p>It can't be sent from here yet, because no application has been started on Trac for this job.</p>{% endif %}
   {% elif row.status in ("skipped", "draft_rejected") %}
