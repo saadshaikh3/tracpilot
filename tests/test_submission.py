@@ -112,6 +112,10 @@ class Trac:
         everything = self.complete == set(self.sections())
         off = "" if everything and self.marked else "disabled"
         step = {
+            # As on Trac (seen 2026-12-27).
+            "real": '<input type="submit" id="SubmitApplication.Submit"'
+            ' value="Yes, I have checked my answers">'
+            '<input type="button" id="SubmitApplication.Cancel" value="No, not yet">',
             "button": '<input type="submit" value="Submit application">',
             "asks": '<label><input type="checkbox" name="new"> I also agree</label>'
             "<button>Submit</button>",
@@ -125,7 +129,8 @@ class Trac:
         return f"""<main id="main-content"><div class="application-header">
 <div class="desktop-status"><span class="status">Application status: {self.status}</span></div>
 <span class="reference">Ref: 229-MED-{self.vacancy}</span>
-<span class="reference">Application ID: {APP_ID}</span></div>{rows}
+<span class="reference">Application ID: {APP_ID}</span></div>
+<p>We would like to take this opportunity to thank you for applying.</p>{rows}
 <input type="button" id="b.Complete_Section_All" value="Mark section as complete"
  {"" if everything and not self.marked else "disabled"} onclick="location='?mark=1'">
 <input type="button" id="b.SubmitEntireApp" value="Submit application" {off} onclick="last()">
@@ -223,6 +228,14 @@ def test_fill_only_fills_what_is_missing_and_sends_nothing(approved, layout, tra
 
     # And a third time does nothing at all.
     assert run(layout, trac)[0].result == "not_sent" and trac.opened == 1
+
+
+def test_trac_wording_before_sending_is_not_proof_of_sending(approved, layout, trac) -> None:
+    """Every form thanks the applicant for applying, long before it is sent."""
+    trac.last_step = "real"
+    outcome, said = run(layout, trac)
+    assert outcome.result == "sent", outcome.message
+    assert trac.opened == 1 and "Pressing Trac's last button" in said
 
 
 def test_sends_after_the_browsers_own_question(approved, layout, trac) -> None:

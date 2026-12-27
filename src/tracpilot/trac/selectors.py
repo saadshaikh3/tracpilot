@@ -249,15 +249,18 @@ class ApplicationFormSelectors:
     field_error: str = ".invalid-feedback:not(.hide)"
     row_complete: str = "fieldset-complete"
     complete_buttons: str = "input[type='button'][id*='.Complete_Section_']"
-    # Opens one more step (Trac calls it "OpenSubmitApplication") that hasn't been seen yet, so
-    # its button is found by what it says (form_filler.last_button).
+    # Opens a window, "Confirm submission of application" (seen 2026-12-27), with the buttons
+    # "Yes, I have checked my answers" (#SubmitApplication.Submit) and "No, not yet". The button
+    # is found by what it says (form_filler.last_button), in case other forms word it differently.
     submit_button: str = "input[type='button'][id$='.SubmitEntireApp']"
     last_button_text: re.Pattern[str] = re.compile(
         r"(?:yes,? )?(?:i )?(?:confirm|submit|send)(?: (?:and|&) (?:submit|send))?"
-        r"(?: (?:my|your|this|the))?(?: application)?(?: now)?",
+        r"(?: (?:my|your|this|the))?(?: application)?(?: now)?"
+        r"|yes,? i have checked my answers",
         re.IGNORECASE,
     )
-    # Placeholder wording. Only ends the wait: the summary page decides if it was sent.
+    # Placeholder wording. Only ends the wait: the summary page decides if it was sent. The form
+    # itself says "thank you for applying", so only wording that wasn't there before counts.
     sent_text: re.Pattern[str] = re.compile(
         r"application (?:has been |was )?(?:successfully )?submitted"
         r"|thank you for (?:applying|your application|submitting)",

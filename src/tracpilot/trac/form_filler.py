@@ -365,6 +365,7 @@ def send(
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     evidence = paths.site_changes_dir() / f"{stamp}-submit-step"
     before = page_state(page)
+    thanks = len(APP.sent_text.findall(page.inner_text("body")))
     nav.pause()
     page.on("dialog", _accept_if_sending)
     page.locator(APP.submit_button).click()
@@ -402,7 +403,7 @@ def send(
                     " sent; the next run checks too before doing anything."
                 ) from None
             continue  # moving to another page
-        if sent_status(wording) or APP.sent_text.search(text):
+        if sent_status(wording) or len(APP.sent_text.findall(text)) > thanks:
             break
     screenshot(page, shots, "99-after-submit")
     wording = read_status(nav, application_id)
