@@ -34,6 +34,18 @@ APPLICANT_ONLY = re.compile(
     re.IGNORECASE,
 )
 _FOLLOW_UP = re.compile(r"^\W*if (?:yes|so|applicable)\b", re.IGNORECASE)
+# Means nothing without the question it belongs to.
+_DETAILS = re.compile(
+    r"^\W*(?:if (?:yes|no|so|applicable|other|you (?:have )?(?:answered|selected|ticked))\b"
+    r"|(?:please )?(?:provide|give|add|enter|specify)\b.{0,30}\b(?:details|information|below))",
+    re.IGNORECASE,
+)
+# Repeated entries: jobs, courses, qualifications, referees ("...grrow_0.employment-empname").
+_ROW = re.compile(r"^(.*\.grrow_(\d+))\.")
+_ROW_NAME = re.compile(
+    r"\b(?:name|title|qualification|course|subject|institution|start date)\b", re.IGNORECASE
+)
+_NOT_ROW_NAME = re.compile(r"reporting|supervisor|contact", re.IGNORECASE)
 _STATEMENT = re.compile(r"supporting (?:information|statement)|suppinfo", re.IGNORECASE)
 
 
@@ -51,6 +63,68 @@ def is_start_question(item: FormField) -> bool:
 def statement_field(form: FormSchema) -> FormField | None:
     boxes = [f for f in form.fields if f.type == "textarea" and f.visible]
     return next((f for f in boxes if _STATEMENT.search(f"{f.id} {f.label}")), None)
+
+
+@dataclass(frozen=True)
+class Name:
+    """How a question is put to the applicant, and what its answer is remembered under."""
+
+    question: str
+    memory: str | None  # None: can't be told apart later, so the answer isn't reused
+
+
+def row_of(item: FormField) -> str | None:
+    match = _ROW.match(item.id)
+    return match[1] if match else None
+
+
+def names(form: FormSchema) -> dict[str, Name]:
+    """By field ID. Trac uses the same words for every job or course ("Contract type") and for
+    follow-ups ("If yes, give details"), so those carry what they are about. Otherwise the
+    answer about one job would be used for another."""
+    about: dict[str, list[str]] = {}
+    count: dict[str, int] = {}
+    for item in form.fields:
+        row = row_of(item)
+        if row is None:
+            if item.visible:
+                label = saved_answers.key(item.label)
+                count[label] = count.get(label, 0) + 1
+        elif (
+            item.prefilled
+            and not item.options
+            and _ROW_NAME.search(item.label)
+            and not _NOT_ROW_NAME.search(item.label)
+        ):
+            about.setdefault(row, []).append(item.value)
+    out: dict[str, Name] = {}
+    used: dict[str, str] = {}  # question -> field ID
+    for section in form.sections:
+        main = section.title
+        for item in section.fields:
+            question = memory = item.label
+            if row := row_of(item):
+                if row in about:
+                    question = memory = f"{item.label} ({', '.join(about[row])})"
+                else:
+                    question = f"{item.label} (entry {int(_ROW.match(item.id)[2]) + 1})"
+                    memory = None
+            else:
+                repeated = count.get(saved_answers.key(item.label), 0) > 1
+                if repeated or _DETAILS.match(item.label):
+                    memory = f'{item.label} (after "{main}")'
+                    question = memory if repeated else item.label
+                if not _DETAILS.match(item.label):
+                    main = item.label
+            if question in used:  # the same twice: neither can be told apart later
+                out[used[question]] = Name(question, None)
+                number = 2
+                while f"{question} [{number}]" in used:
+                    number += 1
+                question, memory = f"{question} [{number}]", None
+            used[question] = item.id
+            out[item.id] = Name(question, memory)
+    return out
 
 
 @dataclass
@@ -87,14 +161,16 @@ def plan(
     out = Plan()
     earlier = earlier or {}
     statement = statement_field(form)
+    called = names(form)
     previous: str | None = None  # the answer to the question just before
     for item in form.fields:
         if not item.visible or item is statement:
             continue
-        answer = given.get(saved_answers.key(item.label))
+        name = called[item.id]
+        answer = given.get(saved_answers.key(name.memory)) if name.memory else None
         value = to_value(item, answer) if answer else None
         if is_ai_question(item):
-            out.missing.append(MissingInfo(field_id=item.id, question=item.label))
+            out.missing.append(MissingInfo(field_id=item.id, question=name.question))
             previous = None
         elif item.is_declaration:
             continue  # ticked only when the applicant approves
@@ -109,19 +185,19 @@ def plan(
             _add(out, item, value, "past_application")
             out.values[-1].given = past.given
         elif is_start_question(item):
-            out.missing.append(MissingInfo(field_id=item.id, question=item.label))
+            out.missing.append(MissingInfo(field_id=item.id, question=name.question))
             previous = None
         elif _FOLLOW_UP.match(item.label):
             if (previous or "").casefold() == "no":
                 if item.required and not item.options:
                     _add(out, item, "Not applicable", "not_applicable")
             elif item.required:
-                question = f"Only if you answer yes to the question before: {item.label}"
+                question = f"Only if you answer yes to the question before: {name.question}"
                 out.missing.append(MissingInfo(field_id=item.id, question=question))
             # An optional follow-up stays empty. "previous" still belongs to the main question.
         elif APPLICANT_ONLY.search(item.label):
             if item.required or item.type in ("select", "radio"):
-                out.missing.append(MissingInfo(field_id=item.id, question=item.label))
+                out.missing.append(MissingInfo(field_id=item.id, question=name.question))
             previous = None
         else:
             if item.required:

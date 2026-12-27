@@ -92,8 +92,9 @@ def refresh(space: Workspace) -> None:
     filled = {v.field_id for v in draft.values}
     from_form = [m for m in plan.missing if m.field_id not in filled]
     listed = {m.field_id for m in from_form}
+    called = questions.names(form)
     from_form += [
-        MissingInfo(field_id=f.id, question=f.label)
+        MissingInfo(field_id=f.id, question=called[f.id].question)
         for f in plan.to_draft
         if f.id not in filled | listed
     ]
@@ -145,7 +146,7 @@ def set_value(space: Workspace, field_id: str, answer: str) -> None:
     if current and current.value == value:
         return
     if current and current.origin == "past_application":  # corrected, so never reuse the old one
-        saved_answers.save(space.layout.answers_json, item.label, answer)
+        _remember(space, item.id, answer)
     space.draft.values = [v for v in space.draft.values if v.field_id != field_id] + [
         FieldValue(
             field_id=field_id,
@@ -155,6 +156,11 @@ def set_value(space: Workspace, field_id: str, answer: str) -> None:
             origin="applicant",
         )
     ]
+
+
+def _remember(space: Workspace, field_id: str, answer: str) -> None:
+    if memory := questions.names(space.form)[field_id].memory:
+        saved_answers.save(space.layout.answers_json, memory, answer)
 
 
 def answer_question(space: Workspace, question: str, answer: str) -> None:
@@ -174,7 +180,7 @@ def answer_question(space: Workspace, question: str, answer: str) -> None:
         return
     set_value(space, item.id, answer)
     if not questions.is_ai_question(item):  # that one is answered afresh every time
-        saved_answers.save(space.layout.answers_json, item.label, validate.clean(answer))
+        _remember(space, item.id, validate.clean(answer))
 
 
 def dismiss_question(space: Workspace, question: str) -> None:

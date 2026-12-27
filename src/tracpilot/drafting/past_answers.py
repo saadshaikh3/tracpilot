@@ -39,6 +39,7 @@ class PastAnswer:
 def _can_reuse(item: FormField) -> bool:
     return (
         item.type in ("select", "radio")
+        and questions.row_of(item) is None  # about one job or course
         and bool(questions.APPLICANT_ONLY.search(item.label))
         and not _NOT_THE_SAME.search(item.label)
         and not questions.is_ai_question(item)

@@ -210,8 +210,9 @@ def _assemble(
     fixable += validate.check_claims(output.claims, facts)
     answered = {v.field_id for v in values}
     asked_for = {m.field_id for m in plan.missing}
+    called = questions.names(form)
     missing = plan.missing + [
-        m
+        m.model_copy(update={"question": called[m.field_id].question}) if m.field_id else m
         for m in output.missing_info
         if m.field_id is None or (m.field_id in asked and m.field_id not in answered | asked_for)
     ]
@@ -286,12 +287,13 @@ def draft_application(
     plan.missing = [m for m in plan.missing if m.question not in dismissed]
     asked = list(dict.fromkeys([*dismissed, *_asked_elsewhere(layout, vacancy_id)]))
     box = questions.statement_field(form)
+    called = questions.names(form)
     prompt = prompts.user_prompt(
         profile=material.profile,
         documents=material.documents,
         examples=material.examples,
         job=job.text,
-        questions=plan.to_draft,
+        questions=[f.model_copy(update={"label": called[f.id].question}) for f in plan.to_draft],
         limit=box.limit if box else None,
         writing=settings.writing,
         playbook=layout.playbook.read_text(encoding="utf-8") if layout.playbook.exists() else "",
