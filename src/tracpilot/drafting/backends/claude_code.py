@@ -12,6 +12,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any
 
 from tracpilot.drafting.backends.base import BackendError, FailureKind, Generation
@@ -54,7 +55,8 @@ def find_claude(configured: str | None = None) -> str | None:
     """Absolute path of the ``claude`` executable (scheduled runs need the full path)."""
     if configured and shutil.which(configured):
         return shutil.which(configured)
-    return shutil.which("claude")
+    # Its installer's folder too: a window that was open before the install doesn't have it on PATH.
+    return shutil.which("claude") or shutil.which("claude", path=Path.home() / ".local" / "bin")
 
 
 class ClaudeCodeBackend:

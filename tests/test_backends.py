@@ -296,3 +296,20 @@ def test_usage_recorded_and_month_spend(tmp_path) -> None:
         db.record_usage(conn, Generation({}, "anthropic_api", "m", 10, 5, cost_usd=0.5), "draft")
         db.record_usage(conn, Generation({}, "claude_code", "m", 10, 5, cost_usd=9.0), "draft")
         assert db.api_spend_this_month(conn) == pytest.approx(0.75)
+
+
+def test_claude_is_found_right_after_it_was_installed(tmp_path, monkeypatch) -> None:
+    """The window setup runs in keeps its old PATH, so its install folder is checked too."""
+    import sys
+
+    from tracpilot.drafting.backends import claude_code
+
+    monkeypatch.setattr(claude_code.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert claude_code.find_claude() is None
+    exe = tmp_path / ".local" / "bin" / ("claude.exe" if sys.platform == "win32" else "claude")
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    exe.chmod(0o755)
+    found = claude_code.find_claude()
+    assert found and found.lower() == str(exe).lower()

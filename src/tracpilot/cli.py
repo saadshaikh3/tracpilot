@@ -235,10 +235,18 @@ def _setup_claude_code(settings: Settings) -> bool:
 
     exe = find_claude(settings.claude_path)
     while exe is None:
+        command = (
+            "irm https://claude.ai/install.ps1 | iex"
+            if sys.platform == "win32"
+            else "curl -fsSL https://claude.ai/install.sh | bash"
+        )
         console.print(
-            "Claude Code isn't installed (or isn't on PATH). Install it with Anthropic's "
-            "official installer, from https://claude.com/claude-code, then sign in by "
-            "running [bold]claude[/] once in a new terminal."
+            "Claude Code isn't installed yet. Leave this window open, then:\n"
+            "  1. Open a new terminal window, paste this and press Enter:\n"
+            f"     [bold]{command}[/]\n"
+            "  2. Open another new window, type [bold]claude[/], press Enter and sign in with your "
+            "Claude subscription.\n"
+            "  3. Come back here."
         )
         if not Confirm.ask("Check again?", default=True):
             return False

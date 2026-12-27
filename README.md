@@ -4,19 +4,45 @@ TracPilot finds new NHS jobs on Trac, writes an application for each one from yo
 applications or CV, and shows it to you. When you approve it, TracPilot fills in the form on
 Trac and sends it. Everything it knows about you stays in one folder on your computer.
 
-> **Early version.** Sending has been tested against copies of Trac's form, but not yet on the
-> live site. Check your first application on Trac after TracPilot has sent it.
+> **Early version.** It has sent its first real application on Trac, from Windows. Employers' forms
+> differ, so check on Trac that each of your first applications shows as submitted. The Mac and
+> Linux versions haven't been tried on real computers yet.
 
 ## What you need
 
 - A Windows, Mac or Linux computer, and your own Trac account.
-- Claude: a Pro or Max subscription with [Claude Code](https://claude.com/claude-code), or an
-  API key from console.anthropic.com. An API key is billed separately.
+- A paid Claude subscription, such as Pro or Max ([see the plans](https://claude.com/pricing)).
+  The free plan doesn't work. Instead of a subscription you can use an API key from
+  console.anthropic.com, which is billed separately.
 - At least one application you have already sent through Trac, or a CV.
 
-## Install
+## Step 1: install Claude Code and sign in
 
-**Windows:** open PowerShell (press Start and type "PowerShell"), paste this and press Enter:
+TracPilot uses Claude through Claude Code, a free program from Anthropic. The Claude website or
+chat app alone isn't enough. Skip this step if you use an API key.
+
+1. **Windows:** press Start, type "PowerShell" and open it. Paste this and press Enter:
+
+   ```powershell
+   irm https://claude.ai/install.ps1 | iex
+   ```
+
+   **Mac or Linux:** open Terminal, paste this and press Enter:
+
+   ```sh
+   curl -fsSL https://claude.ai/install.sh | bash
+   ```
+
+2. Close that window and open a new one. Type `claude` and press Enter.
+3. Your browser opens. Sign in with the account that has your Claude subscription.
+4. When Claude Code says you are signed in, close the window.
+
+If Windows doesn't recognise `claude`, do step 2 first, then open a new window and try again.
+For anything else, see [Anthropic's instructions](https://code.claude.com/docs/en/setup).
+
+## Step 2: install TracPilot
+
+**Windows:** open PowerShell again, paste this and press Enter:
 
 ```powershell
 irm https://raw.githubusercontent.com/saadshaikh3/tracpilot/main/install.ps1 | iex
@@ -30,7 +56,7 @@ curl -LsSf https://raw.githubusercontent.com/saadshaikh3/tracpilot/main/install.
 
 You don't need an administrator password. Setup starts when the installation has finished.
 
-## Setup
+## Step 3: answer the setup questions
 
 Setup takes about 20 minutes. You can stop at any point and run `tracpilot setup` again; press
 Enter to keep what you entered before. It asks for:
