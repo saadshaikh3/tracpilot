@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from playwright.sync_api import Error as BrowserError
 
 from tracpilot import applying, db, lock, paths, submission
-from tracpilot.db import AppStatus, JobStatus, RunStatus
+from tracpilot.db import AppStatus, JobStatus, RunStatus, StatusSource
 from tracpilot.drafting import drafter, edit, questions
 from tracpilot.drafting.backends.base import BackendError, FailureKind
 from tracpilot.insights import analyst, critic
@@ -172,6 +172,23 @@ class Pipeline:
             self.conn.execute(
                 "UPDATE jobs SET status = ? WHERE trac_ref = ? AND status = 'new'",
                 (status.value, vacancy_id),
+            )
+
+    def _set_aside(self, vacancy_id: str, closed: start_application.Closed) -> None:
+        """Its draft no longer waits for the applicant."""
+        if closed.when:
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE jobs SET closing_date = ? WHERE trac_ref = ?",
+                    (closed.when.isoformat(timespec="minutes"), vacancy_id),
+                )
+        for row in self.conn.execute(
+            "SELECT a.id FROM applications a JOIN jobs j ON j.id = a.job_id"
+            " WHERE j.trac_ref = ? AND a.status IN ('drafted', 'needs_input')",
+            (vacancy_id,),
+        ).fetchall():
+            db.set_application_status(
+                self.conn, row["id"], AppStatus.SKIPPED, StatusSource.PIPELINE, note=str(closed)
             )
 
     def _folder(self, vacancy_id: str):
@@ -433,6 +450,8 @@ class Pipeline:
             except start_application.NotOffered as exc:
                 self.problem(f"{self._name(ref)}: {exc}")
                 self._job_status(ref, JobStatus.CLOSED)
+                if isinstance(exc, start_application.Closed):
+                    self._set_aside(ref, exc)
                 continue
             except _JOB_PROBLEMS as exc:
                 self.problem(f"{self._name(ref)}: {exc}")

@@ -133,6 +133,19 @@ def test_a_new_job_becomes_a_reviewed_draft(world, layout) -> None:
     assert "no sign-in is needed" in " ".join(world.said)
 
 
+def test_a_draft_for_a_job_that_closed_early_is_set_aside(world, layout) -> None:
+    assert world.run().waiting == 1
+    (drafter.job_folder(layout, "555") / "form_schema.json").unlink()  # drafted from the advert
+    world.site.closed = True
+    world.site.closed_note = (
+        '<p class="status-date"><strong>Closed for applications on:</strong> 24-Dec-2026 10:12</p>'
+    )
+    report = world.run()
+    assert "closed on 24 December at 10:12" in report.problems[0] and report.waiting == 0
+    assert status(layout) == "skipped"
+    assert world.run().problems == []  # not tried again
+
+
 def test_a_missed_passcode_keeps_the_job_for_next_time(world) -> None:
     world.blocked = True
     report = world.run()

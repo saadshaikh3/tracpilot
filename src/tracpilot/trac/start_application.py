@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable, Collection
+from contextlib import suppress
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from bs4 import BeautifulSoup
@@ -40,6 +42,15 @@ class NotOffered(CannotStart):
     """Trac takes no application for this job (any more)."""
 
 
+class Closed(NotOffered):
+    """The advert says the job has closed."""
+
+    def __init__(self, when: datetime | None) -> None:
+        day = f" on {when.day} {when:%B at %H:%M}" if when else ""
+        super().__init__(f"This job closed{day}. Employers can close a job before its date.")
+        self.when = when
+
+
 class QuestionsFirst(RuntimeError):
     """Trac asks something only the applicant can answer. Nothing was sent to Trac."""
 
@@ -47,6 +58,19 @@ class QuestionsFirst(RuntimeError):
         super().__init__("Trac asks questions before the form opens that need your answer.")
         self.questions = questions
         self.privacy = privacy  # the privacy notice hasn't been accepted in setup
+
+
+def check_open(html: str) -> None:
+    """Raise Closed if the advert says the job takes no more applications."""
+    for node in BeautifulSoup(html, "html.parser").select(START_APPLICATION.closed_date):
+        text = " ".join(node.get_text(" ").split())
+        if START_APPLICATION.closed_wording.casefold() not in text.casefold():
+            continue
+        when = None
+        if found := re.search(r"\d{1,2}-[A-Za-z]{3}-\d{4} \d{2}:\d{2}", text):
+            with suppress(ValueError):
+                when = datetime.strptime(found[0], "%d-%b-%Y %H:%M")
+        raise Closed(when)
 
 
 def existing_draft(html: str) -> str | None:
@@ -167,6 +191,7 @@ def start(
     page = nav.page
     nav.goto(ADVERT_URL_TEMPLATE.format(vacancy_id=vacancy_id))
     html = page.content()
+    check_open(html)
     application_id = existing_draft(html)
     if application_id is None:
         if not start_questions.read_start_form(html).fields:

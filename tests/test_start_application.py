@@ -39,11 +39,11 @@ class NewJob(Trac):
         self.started = self.launched = self.closed = False
         self.asked: dict = {}
         self.source: dict = {}
-        self.error = ""
+        self.error = self.closed_note = ""
 
     def advert(self) -> str:
         if self.closed:
-            return "<main><h1>Specialty Doctor</h1></main>"
+            return f"<main><h1>Specialty Doctor</h1>{self.closed_note}</main>"
         if self.started:
             return (
                 "<main><h2>Continue your application</h2>"
@@ -192,3 +192,11 @@ def test_draft_link_outside_the_page_body_is_ignored() -> None:
     page = f"<main><h2>Continue your application</h2></main>{menu}"
     assert start_application.existing_draft(page) is None
     assert re.fullmatch(r"\d+", APP_ID)
+
+
+def test_a_job_that_closed_early_says_when() -> None:
+    note = """<main><p class="desktop-status status-date"><strong>{}</strong>
+    24-Dec-2026 10:12</p></main>"""
+    with pytest.raises(start_application.Closed, match="closed on 24 December at 10:12"):
+        start_application.check_open(note.format("Closed for applications on:"))
+    start_application.check_open(note.format("Closing date:"))

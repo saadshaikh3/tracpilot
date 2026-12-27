@@ -217,6 +217,9 @@ class StartApplicationSelectors:
     continue_button: str = "#PreAppQuestions\\.Continue"
     # Shown instead of the form once a draft exists for the job.
     continue_draft_heading: str = "Continue your application"
+    # On the advert of a job that has closed, perhaps before its date (seen 2026-12-27).
+    closed_date: str = "main .status-date"
+    closed_wording: str = "Closed for applications on"
 
 
 START_APPLICATION = StartApplicationSelectors()
