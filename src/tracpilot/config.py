@@ -208,6 +208,8 @@ class TracBrowser(_Model):
 
     visible: bool = True
     security_check_wait_minutes: int = Field(default=30, ge=0, le=240)
+    # On a page TracPilot doesn't know, Claude sees its headings and buttons and picks a click.
+    claude_finds_way: bool = True
 
 
 class Settings(_Model):

@@ -117,6 +117,10 @@ Your data stays on your computer. TracPilot connects only to:
 
 - Trac and its job board.
 - Claude, which receives your profile, past applications and the job adverts to write drafts.
+  If Trac shows a page TracPilot doesn't know, Claude also gets its headings and button names,
+  to choose where to click. It never gets your password or answers that way, and can't submit,
+  delete or sign out. To turn this off, set `claude_finds_way: false` under `trac_browser` in
+  `config.yaml`.
 - Your own mail server, if you turn on email summaries.
 - GitHub, when you install or update.
 

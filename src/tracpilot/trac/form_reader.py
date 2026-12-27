@@ -309,6 +309,12 @@ def walk_application(
     """
     url = APPLICATION_FORM.url_template.format(application_id=application_id)
     nav.goto(url)
+    if not section_names(nav.page.content()):
+        nav.find_way(
+            f"The draft application with ID {application_id} is open and lists its sections, each"
+            " with a button to open it.",
+            lambda: application_id in nav.page.url and bool(section_names(nav.page.content())),
+        )
     sections = section_names(nav.page.content())
     if not sections:
         raise FormNotShown(

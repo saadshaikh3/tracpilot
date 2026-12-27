@@ -310,6 +310,32 @@ def _step_claude() -> None:
     console.print("[green]Saved.[/]")
 
 
+def _guide(settings: Settings, layout: paths.DataLayout | None, say: Callable[[str], None]):
+    """Claude, to choose clicks on pages of Trac that TracPilot doesn't know."""
+    from tracpilot.drafting.backends.base import make_backend
+    from tracpilot.profile.models import load_profile
+    from tracpilot.trac import find_way
+
+    if layout is None or not settings.trac_browser.claude_finds_way:
+        return None
+
+    def spent() -> float:
+        with db.open_db(layout.db_path) as conn:
+            return db.api_spend_this_month(conn)
+
+    def used(generation) -> None:
+        with db.open_db(layout.db_path) as conn:
+            db.record_usage(conn, generation, "find_way")
+
+    return find_way.Guide(
+        make_backend(settings, spent_this_month=spent),
+        model=settings.models.drafter,
+        private=find_way.private_words(load_profile(layout.profile_json)),
+        say=say,
+        on_usage=used,
+    )
+
+
 @contextmanager
 def _signed_in_trac(
     settings: Settings,
@@ -330,6 +356,7 @@ def _signed_in_trac(
         nav = session.Navigator.for_run(
             page, settings, headed=headed, notify=notify or console.print, on_event=record
         )
+        nav.guide = _guide(settings, layout, lambda m: console.print(m, markup=False))
         try:
             session.ensure_logged_in(nav)
         except (

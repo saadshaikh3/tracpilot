@@ -316,7 +316,12 @@ def _reopen(nav: Navigator, url: str, wait_seconds: float) -> None:
                 if page.locator(APP.open_button).count() > before:
                     break
         else:
-            raise CannotSubmit("Trac didn't let TracPilot change a section that is complete.")
+            if not nav.find_way(
+                "The sections of this application that are marked complete can be changed again:"
+                " each has its own button to open it.",
+                lambda: bool(section_names(page.content())),
+            ):
+                raise CannotSubmit("Trac didn't let TracPilot change a section that is complete.")
         nav.settle(paused=True)
     nav.goto(url)
 
@@ -330,6 +335,23 @@ def _open_application(nav: Navigator, url: str, application_id: str, vacancy_id:
             check_right_application(html, application_id, vacancy_id)
             if attempt == 2 or section_names(html) or shown_answers(html):
                 return
+
+    def there() -> bool:
+        html = nav.page.content()
+        ids = [
+            n.text for n in BeautifulSoup(html, "html.parser").select(APPLICATION_PAGE.reference)
+        ]
+        return any(application_id in i for i in ids) and bool(
+            section_names(html) or shown_answers(html)
+        )
+
+    goal = (
+        f"The draft application with ID {application_id} (job reference ending {vacancy_id}) is"
+        " open and lists the sections of its form."
+    )
+    if nav.find_way(goal, there):
+        check_right_application(nav.page.content(), application_id, vacancy_id)
+        return
     raise FormNotShown(
         f'Trac showed another page ("{nav.page.title()}") instead of the application.'
     )
@@ -460,13 +482,31 @@ def send(
     never again (§9). If that step isn't what we expect, the person at the window can finish
     it. Its pages are kept either way, and only Trac's own status says whether it was sent.
     """
+    try:
+        return _send(
+            nav, application_id, shots, say, wait_seconds, poll_seconds, find_seconds, after_seconds
+        )
+    finally:  # nothing after this may answer "are you sure?" with yes
+        nav.page.remove_listener("dialog", _accept_if_sending)
+
+
+def _send(
+    nav: Navigator,
+    application_id: str,
+    shots: Path,
+    say: Callable[[str], None],
+    wait_seconds: float,
+    poll_seconds: float,
+    find_seconds: float,
+    after_seconds: float,
+) -> AppStatus:
     page = nav.page
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     evidence = paths.site_changes_dir() / f"{stamp}-submit-step"
+    page.on("dialog", _accept_if_sending)
     before = page_state(page)
     thanks = len(APP.sent_text.findall(page.inner_text("body")))
     nav.pause()
-    page.on("dialog", _accept_if_sending)
     page.locator(APP.submit_button).click()
     deadline = time.monotonic() + wait_seconds
     look_until = time.monotonic() + min(find_seconds, wait_seconds)

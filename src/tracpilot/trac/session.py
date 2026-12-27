@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext, Locator, Page
 
     from tracpilot.config import Settings
+    from tracpilot.trac.find_way import Guide
 
 
 class BlockKind(StrEnum):
@@ -306,8 +307,10 @@ class Navigator:
         pause: Callable[[float, float], None] = polite_pause,
         cookie_wait_ms: int = 1500,
         credentials: Callable[[], tuple[str | None, str | None]] | None = None,
+        guide: Guide | None = None,
     ) -> None:
         self.page = page
+        self.guide = guide  # chooses clicks on pages TracPilot doesn't know
         self.credentials = credentials  # the keychain's, unless a test gives others
         self.cookie_wait_ms = cookie_wait_ms
         self.min_delay = min_delay
@@ -335,6 +338,10 @@ class Navigator:
             notify=notify,
             on_event=on_event,
         )
+
+    def find_way(self, goal: str, reached: Callable[[], bool]) -> bool:
+        """On a page TracPilot doesn't know, let Claude choose clicks towards ``goal``."""
+        return self.guide is not None and self.guide.find(self, goal, reached)
 
     def pause(self) -> None:
         self._pause(self.min_delay, self.max_delay)
@@ -580,8 +587,13 @@ def ensure_logged_in(
         nav.goto(sel.LOGIN.url)
         if signed_in(page.content()):
             return False
-        if not has_login_form(page.content()):
+        if not has_login_form(page.content()) and not nav.find_way(
+            "Trac's sign-in form (email address and password) is on the page.",
+            lambda: has_login_form(page.content()) or signed_in(page.content()),
+        ):
             raise site_changed(page, "login", "Couldn't find Trac's sign-in form.")
+        if signed_in(page.content()):
+            return False
     emit(SessionEvent.LOGIN_EXPIRED)
     saved_login.forget()
     if kept and nav.notify:
