@@ -293,3 +293,80 @@ def test_ago() -> None:
     ages = [timedelta(seconds=5), timedelta(minutes=1), timedelta(hours=5), timedelta(days=3)]
     said = [saved_login.ago(now - age, now) for age in ages]
     assert said == ["just now", "1 minute ago", "5 hours ago", "3 days ago"]
+
+
+# --------------------------------------------------------------------------- password again
+
+APPLICATION = "https://apps.trac.jobs/application/1?CandidateTask=DraftApplicationTask"
+WANTED = f"<title>Application | Trac</title><h1>Application</h1>{SIGNED_IN}"
+
+
+class IdleTrac:
+    """Still signed in, but asks for the password first. Ids and wording seen 2026-12-27."""
+
+    def __init__(self) -> None:
+        self.idle, self.posts = True, []
+
+    def box(self, error: str = "") -> str:
+        form = (
+            '<form id="Authentication" action="/authenticate" method="post">'
+            f'<div class="invalid-feedback {"" if error else "hide"}">{error}</div>'
+            '<input type="password" name="pass"><input type="submit" id="Authentication.submit"'
+            ' value="Submit"></form>'
+        )
+        return (
+            f"<title>Authenticate | Trac</title>{SIGNED_IN}<div id=box></div><script>"
+            f"setTimeout(() => {{ document.getElementById('box').innerHTML = {json.dumps(form)};"
+            " }, 300);</script>"
+        )
+
+    def __call__(self, request):
+        if not request.url.startswith("https://apps.trac.jobs/"):
+            return None
+        if request.method == "POST":
+            self.posts.append(parse_qs(request.post_data or ""))
+            if self.posts[-1] != {"pass": [PASSWORD]}:
+                return 200, self.box("Your password is incorrect.")
+            self.idle = False
+            return 200, f"<title>Dashboard | Trac</title>{SIGNED_IN}"
+        return 200, self.box() if self.idle else WANTED
+
+
+def _idle_nav(page, password: str | None, events: list) -> Navigator:
+    return Navigator(
+        page, pause=no_pause, on_event=events.append, cookie_wait_ms=0,
+        credentials=lambda: (EMAIL, password),
+    )  # fmt: skip
+
+
+def test_password_is_given_again_after_inactivity(isolated_home: Path) -> None:
+    trac = IdleTrac()
+    with offline_page(trac) as page:
+        _idle_nav(page, PASSWORD, []).goto(APPLICATION)
+        assert page.url == APPLICATION and "<h1>Application</h1>" in page.content()
+    assert len(trac.posts) == 1
+
+
+def test_a_refused_password_is_not_tried_again(isolated_home: Path) -> None:
+    trac, events = IdleTrac(), []
+    with offline_page(trac) as page, pytest.raises(LoginFailed) as exc:
+        _idle_nav(page, "wrong password", events).goto(APPLICATION)
+    assert len(trac.posts) == 1 and events == [SessionEvent.LOGIN_FAILED]
+    assert "incorrect" in str(exc.value) and "wrong password" not in str(exc.value)
+
+
+def test_password_box_without_a_saved_password(isolated_home: Path) -> None:
+    trac = IdleTrac()
+    with offline_page(trac) as page, pytest.raises(CredentialsMissing):
+        _idle_nav(page, None, []).goto(APPLICATION)
+    assert trac.posts == []
+
+
+def test_the_password_is_only_for_trac(isolated_home: Path) -> None:
+    def elsewhere(request):
+        return 200, IdleTrac().box()
+
+    with offline_page(elsewhere) as page:
+        _idle_nav(page, PASSWORD, []).goto("https://apps.trac.jobs.example.org/x")
+        page.wait_for_timeout(500)
+        assert page.locator("input[type=password]").input_value() == ""

@@ -30,7 +30,7 @@ from tracpilot.trac import job_page, past_applications, search, start_applicatio
 from tracpilot.trac.form_filler import AlreadySent, CannotSubmit
 from tracpilot.trac.form_reader import FormNotShown
 from tracpilot.trac.selectors import ADVERT_URL_TEMPLATE
-from tracpilot.trac.session import BlockDetected, SiteChanged
+from tracpilot.trac.session import BlockDetected, CredentialsMissing, LoginFailed, SiteChanged
 
 if TYPE_CHECKING:
     from tracpilot.config import Settings
@@ -350,7 +350,7 @@ class Pipeline:
                 self.problem(f"Trac couldn't be used: {exc}")
         except BlockDetected as exc:
             self.report.blocked = str(exc)
-        except SiteChanged as exc:
+        except (SiteChanged, LoginFailed, CredentialsMissing) as exc:
             self.report.broken = True
             self.problem(str(exc))
 

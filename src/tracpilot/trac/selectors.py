@@ -113,6 +113,12 @@ class LoginSelectors:
     # One time passcode, emailed by Trac after the password (discovered 2026-12-22). Trac
     # swaps this form in for the sign-in form without loading a new page.
     otp_form: str = "#FrmOTP"
+    # "Password required: a period of inactivity on your account ..." (seen 2026-12-27). Trac
+    # shows it at the address that was asked for, still signed in, titled "Authenticate | Trac".
+    confirm_title: str = "Authenticate"
+    confirm_form: str = "#Authentication"
+    confirm_password: str = "#Authentication input[type='password']"
+    confirm_button: str = "#Authentication\\.submit"
     # Present on every page once signed in (account menu > Sign out).
     signed_in_marker: str = "a[href^='/sign-out']"
     dashboard_url: str = BASE_URL + "/dashboard"

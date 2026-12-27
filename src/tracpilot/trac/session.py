@@ -305,8 +305,10 @@ class Navigator:
         on_event: Callable[[SessionEvent], None] | None = None,
         pause: Callable[[float, float], None] = polite_pause,
         cookie_wait_ms: int = 1500,
+        credentials: Callable[[], tuple[str | None, str | None]] | None = None,
     ) -> None:
         self.page = page
+        self.credentials = credentials  # the keychain's, unless a test gives others
         self.cookie_wait_ms = cookie_wait_ms
         self.min_delay = min_delay
         self.max_delay = max_delay
@@ -341,6 +343,13 @@ class Navigator:
         self.pause()
         response = self.page.goto(url, wait_until="load")
         self.settle(response.status if response else None, paused=True)
+        if asks_for_password(self.page):
+            confirm_password(self, self.credentials or _keychain_credentials)
+            self.pause()
+            response = self.page.goto(url, wait_until="load")  # the page that was wanted
+            self.settle(response.status if response else None, paused=True)
+            if asks_for_password(self.page):
+                raise site_changed(self.page, "password", "Trac keeps asking for the password.")
 
     def settle(self, status: int | None = None, *, paused: bool = False) -> None:
         """Call after anything that loads a page (a click on a link or a submit button)."""
@@ -383,9 +392,9 @@ def has_login_form(html: str) -> bool:
     return _soup(html).select_one(sel.LOGIN.form) is not None
 
 
-def login_error_text(html: str) -> str | None:
+def login_error_text(html: str, form_css: str = sel.LOGIN.form) -> str | None:
     """The error Trac shows on the sign-in form after a failed attempt, if any."""
-    form = _soup(html).select_one(sel.LOGIN.form)
+    form = _soup(html).select_one(form_css)
     if form is None:
         return None
     parts = [
@@ -497,6 +506,55 @@ def wait_for_code(nav: Navigator, poll_seconds: float = 1.0) -> None:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     folder = save_evidence(page, paths.log_dir() / "blocks" / stamp, BlockKind.MFA.value)
     raise BlockDetected(BlockKind.MFA, page.url, folder)
+
+
+def asks_for_password(page: Page) -> bool:
+    """Trac wants the password again after the account was idle, though it is still signed in."""
+    if not page.url.startswith(sel.BASE_URL + "/"):
+        return False  # the password is only ever for Trac itself
+    if page.title().startswith(sel.LOGIN.confirm_title):
+        with suppress(Exception):  # a script puts the box on the page
+            page.locator(sel.LOGIN.confirm_password).wait_for(state="visible", timeout=10000)
+    return page.locator(sel.LOGIN.confirm_password).count() > 0
+
+
+def confirm_password(
+    nav: Navigator, credentials: Callable[[], tuple[str | None, str | None]]
+) -> None:
+    """Enter the keychain password in Trac's "Password required" box, once."""
+    page = nav.page
+    emit = nav.on_event or (lambda _e: None)
+    _, password = credentials()
+    if not password:
+        raise CredentialsMissing(
+            "Trac asked for your password again, but it isn't saved."
+            " Run `tracpilot setup --only trac`."
+        )
+    page.locator(sel.LOGIN.confirm_password).fill(password)
+    nav.pause()
+    page.locator(sel.LOGIN.confirm_button).click()
+    deadline = time.monotonic() + LOGIN_ANSWER_SECONDS
+    while time.monotonic() < deadline and not page.is_closed():
+        page.wait_for_timeout(500)
+        try:
+            html = page.content()
+            soup = _soup(html)
+        except Exception:  # moving to the next page
+            continue
+        if soup.select_one(sel.LOGIN.otp_form) is not None:
+            wait_for_code(nav)
+            return
+        if error := login_error_text(html, sel.LOGIN.confirm_form):
+            emit(SessionEvent.LOGIN_FAILED)
+            raise LoginFailed(
+                "Trac asked for your password again and didn't accept the saved one, so TracPilot"
+                f" stopped without trying again. Trac said: {error} Check it with"
+                " `tracpilot setup --only trac`."
+            )
+        if soup.select_one(sel.LOGIN.confirm_form) is None and signed_in(html):
+            nav.settle()
+            return
+    raise site_changed(page, "password", "Trac didn't answer after the password was entered.")
 
 
 def ensure_logged_in(
