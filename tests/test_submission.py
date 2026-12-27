@@ -454,6 +454,7 @@ def test_send_from_the_page(approved, layout, monkeypatch) -> None:
     assert "Not sent." in wait() and "Trac was down" in browser.get("/review/555").text
     browser.post("/review/555/send")
     assert "Done." in wait()
+    assert list(layout.applications.glob("*/outcome.json"))  # kept with the application too
     # An unapproved draft can't be sent, whatever the browser asks for.
     browser.post("/review/555/save", {"statement": "Changed."})
     browser.post("/review/555/send")

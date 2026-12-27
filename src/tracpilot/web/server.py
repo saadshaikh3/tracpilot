@@ -12,7 +12,7 @@ import secrets
 import socket
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from importlib.resources import files
@@ -695,6 +695,8 @@ def create_app(layout: DataLayout, gate: Gate, trac: TracSession | None = None) 
                 raise NotSent(str(exc)) from exc
             except BlockDetected as exc:
                 raise NotSent(str(exc)) from exc
+            with suppress(OSError):  # it was sent either way; the next run writes it again
+                records.write(layout, conn)
         if outcome.result != "sent":
             raise NotSent(outcome.message)
         return outcome.message
