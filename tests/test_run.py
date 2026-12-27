@@ -133,6 +133,24 @@ def test_a_new_job_becomes_a_reviewed_draft(world, layout) -> None:
     assert "no sign-in is needed" in " ".join(world.said)
 
 
+def test_an_employers_own_style_of_reference(world, layout) -> None:
+    """From the advert to a sent application, with a reference that has no vacancy number."""
+    data = json.loads((world.kept / "job.json").read_text("utf-8"))
+    data["details"] = {"Job ref": "110-MD591-1226"}
+    (world.kept / "job.json").write_text(json.dumps(data), "utf-8")
+    world.site.reference = "110-MD591-1226"
+    assert world.run().drafted == 1
+    approve(layout)
+    assert world.run().sent == 1 and world.site.sent
+
+
+def test_another_jobs_form_is_refused_and_kept_to_look_at(world) -> None:
+    world.site.reference = "110-MD591-1226"
+    report = world.run()
+    assert report.drafted == 0 and "different application" in report.problems[0]
+    assert list(paths.site_changes_dir().glob("*-form-555/page.html"))
+
+
 def test_a_draft_for_a_job_that_closed_early_is_set_aside(world, layout) -> None:
     assert world.run().waiting == 1
     (drafter.job_folder(layout, "555") / "form_schema.json").unlink()  # drafted from the advert

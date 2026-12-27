@@ -36,6 +36,8 @@ REOPEN = """<input type="button" id="b.Edit_Section_All" value="Edit section"
 class Trac:
     """The draft as Trac would keep it: answers are stored when a section is saved."""
 
+    reference = ""  # another way of writing the job reference
+
     def __init__(self) -> None:
         self.answers = {"town": "Leeds", "agree": "Yes"}
         self.complete = {"details", "declaration"}
@@ -148,7 +150,7 @@ class Trac:
         }.get(self.last_step, "")
         return f"""<main id="main-content"><div class="application-header">
 <div class="desktop-status"><span class="status">Application status: {self.status}</span></div>
-<span class="reference">Ref: 229-MED-{self.vacancy}</span>
+<span class="reference">Ref: {self.reference or f"229-MED-{self.vacancy}"}</span>
 <span class="reference">Application ID: {APP_ID}</span></div>
 <p>We would like to take this opportunity to thank you for applying.</p>{rows}
 <input type="button" id="b.Complete_Section_All" value="Mark section as complete"
@@ -486,3 +488,30 @@ def test_approve_and_send(approved, layout, monkeypatch) -> None:
             break
         __import__("time").sleep(0.02)
     assert started == [1] and status(layout) == AppStatus.APPROVED  # (sending was faked)
+
+
+@pytest.mark.parametrize(
+    ("reference", "job_ref", "same"),
+    [
+        ("229-MED-8443194", None, True),
+        ("259-MED8523768NUH-HEE", None, True),  # seen 2026-12-27
+        ("110-MD591-1226", "110-MD591-1226", True),
+        ("ED 12 / 26", "ED 12 /26", True),
+        ("110-MD591-1227", "110-MD591-1226", False),
+        ("229-MED-18443194", None, False),
+        ("110-MD591-1226", None, False),
+    ],
+)
+def test_right_application_whatever_the_reference_looks_like(reference, job_ref, same) -> None:
+    page = f"""<div class="application-header"><div class="desktop-status">
+    <span class="status">Application status: Draft</span></div>
+    <span class="reference">Ref: {reference}</span>
+    <span class="reference">Application ID: 42</span></div>"""
+    vacancy = "8523768" if "8523768" in reference else "8443194"
+    if same:
+        form_filler.check_right_application(page, "42", vacancy, job_ref)
+        with pytest.raises(form_filler.CannotSubmit, match="different application"):
+            form_filler.check_right_application(page, "43", vacancy, job_ref)
+    else:
+        with pytest.raises(form_filler.CannotSubmit, match="different application"):
+            form_filler.check_right_application(page, "42", vacancy, job_ref)

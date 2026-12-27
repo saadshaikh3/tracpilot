@@ -68,6 +68,7 @@ class Job:
     text: str
     person_spec: str
     essential: int
+    reference: str | None = None  # the employer's own, as Trac shows it
 
 
 def job_folder(layout: DataLayout, vacancy_id: str) -> Path:
@@ -96,6 +97,7 @@ def load_job(layout: DataLayout, vacancy_id: str) -> Job:
         text="\n\n".join(parts)[:MAX_JOB_CHARS],
         person_spec="\n".join(c["text"] for c in criteria),
         essential=sum(bool(c["essential"]) for c in criteria),
+        reference=(data.get("details") or {}).get("Job ref"),
     )
 
 

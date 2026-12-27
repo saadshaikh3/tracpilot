@@ -121,6 +121,7 @@ def submit_one(
         dismissed=set(space.draft.dismissed),
         shown={v.field_id: v.shown for v in space.draft.values},
         declarations={f.id for f in space.form.fields if f.is_declaration},
+        job_ref=space.job.reference,
         wait_seconds=section_wait,
         steady_seconds=steady,
     )

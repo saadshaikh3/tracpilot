@@ -63,7 +63,9 @@ def read_job_form(
             paths.atomic_write_text(start_file, text + "\n")
             return "questions"
         raise start_application.CannotStart(PRIVACY_NEEDED) from None
-    form_filler.check_right_application(nav.page.content(), application_id, vacancy_id)
+    form_filler.check_right_application(
+        nav.page.content(), application_id, vacancy_id, job.reference
+    )
     schema, failed = form_reader.walk_application(
         nav,
         application_id,

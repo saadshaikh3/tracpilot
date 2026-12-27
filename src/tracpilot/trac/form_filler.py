@@ -77,6 +77,7 @@ class Approved:
     from_trac: set[str]  # answers Trac copied, which must still be the same
     known: dict[str, bool]  # every question on the form as it was read: was it shown?
     dismissed: set[str] = field(default_factory=set)  # labels of questions left empty
+    job_ref: str | None = None  # as the advert gives it
     wait_seconds: float = 20
     steady_seconds: float = 1.5
     found: set[str] = field(default_factory=set)  # questions seen on Trac while filling in
@@ -102,15 +103,30 @@ def sent_status(wording: str | None) -> AppStatus | None:
     return status if status in POST_SUBMISSION else None
 
 
-def check_right_application(html: str, application_id: str, vacancy_id: str) -> None:
+def _is_job(reference: str, vacancy_id: str, job_ref: str | None) -> bool:
+    """Whether a reference on Trac is this job's. Employers write them their own way, such as
+    229-MED-8443194, 259-MED8523768NUH-HEE or 110-MD591-1226, so it is compared with the one
+    on the advert. The vacancy number, where it is part of it, is as certain."""
+
+    def plain(text: str) -> str:
+        return "".join(text.split()).casefold()
+
+    if job_ref and plain(reference) == plain(job_ref):
+        return True
+    return re.search(rf"(?<!\d){re.escape(vacancy_id)}(?!\d)", reference) is not None
+
+
+def check_right_application(
+    html: str, application_id: str, vacancy_id: str, job_ref: str | None = None
+) -> None:
     """The page is the draft of this job, and it hasn't been sent."""
     soup = BeautifulSoup(html, "html.parser")
-    references = [
-        n.get_text(" ").split()[-1] for n in soup.select(APPLICATION_PAGE.reference) if n.text
-    ]
+    shown = [" ".join(n.get_text(" ").split()) for n in soup.select(APPLICATION_PAGE.reference)]
+    # "Ref: ..." and "Application ID: ..."
+    references = [text.partition(":")[2].strip() or text for text in shown if text]
     wording = header_status(html)
     if application_id not in references or not any(
-        r.rpartition("-")[2] == vacancy_id for r in references
+        _is_job(r, vacancy_id, job_ref) for r in references if r != application_id
     ):
         raise CannotSubmit("Trac opened a different application, so nothing was changed.")
     if status := sent_status(wording):
@@ -326,13 +342,15 @@ def _reopen(nav: Navigator, url: str, wait_seconds: float) -> None:
     nav.goto(url)
 
 
-def _open_application(nav: Navigator, url: str, application_id: str, vacancy_id: str) -> None:
+def _open_application(
+    nav: Navigator, url: str, application_id: str, vacancy_id: str, job_ref: str | None = None
+) -> None:
     """Open the draft. Tries once more if Trac shows something else first."""
     for attempt in (1, 2):
         nav.goto(url)
         html = nav.page.content()
         if BeautifulSoup(html, "html.parser").select_one(APPLICATION_PAGE.reference):
-            check_right_application(html, application_id, vacancy_id)
+            check_right_application(html, application_id, vacancy_id, job_ref)
             if attempt == 2 or section_names(html) or shown_answers(html):
                 return
 
@@ -346,11 +364,11 @@ def _open_application(nav: Navigator, url: str, application_id: str, vacancy_id:
         )
 
     goal = (
-        f"The draft application with ID {application_id} (job reference ending {vacancy_id}) is"
+        f"The draft application with ID {application_id} (job reference {job_ref or vacancy_id}) is"
         " open and lists the sections of its form."
     )
     if nav.find_way(goal, there):
-        check_right_application(nav.page.content(), application_id, vacancy_id)
+        check_right_application(nav.page.content(), application_id, vacancy_id, job_ref)
         return
     raise FormNotShown(
         f'Trac showed another page ("{nav.page.title()}") instead of the application.'
@@ -368,7 +386,7 @@ def fill_application(
     """Fill in and save every section, then mark them complete. Doesn't submit."""
     page = nav.page
     url = APP.url_template.format(application_id=application_id)
-    _open_application(nav, url, application_id, vacancy_id)
+    _open_application(nav, url, application_id, vacancy_id, approved.job_ref)
     if page.locator(APP.reopen_buttons).count():
         complete = not section_names(page.content())
         if complete and not differences(shown_answers(page.content()), approved):

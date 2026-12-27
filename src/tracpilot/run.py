@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -30,7 +30,13 @@ from tracpilot.trac import job_page, past_applications, search, start_applicatio
 from tracpilot.trac.form_filler import AlreadySent, CannotSubmit
 from tracpilot.trac.form_reader import FormNotShown
 from tracpilot.trac.selectors import ADVERT_URL_TEMPLATE
-from tracpilot.trac.session import BlockDetected, CredentialsMissing, LoginFailed, SiteChanged
+from tracpilot.trac.session import (
+    BlockDetected,
+    CredentialsMissing,
+    LoginFailed,
+    SiteChanged,
+    save_evidence,
+)
 
 if TYPE_CHECKING:
     from tracpilot.config import Settings
@@ -457,6 +463,9 @@ class Pipeline:
                 self.problem(f"{self._name(ref)}: {exc}")
                 if str(exc) == applying.PRIVACY_NEEDED:
                     return  # every other job would ask the same
+                folder = paths.site_changes_dir() / f"{datetime.now():%Y%m%d-%H%M%S}-form-{ref}"
+                with suppress(BrowserError, OSError):  # to see later what Trac showed
+                    save_evidence(nav.page, folder, "page")
                 continue
             if result == "questions":
                 self.say("  Trac first asks questions only you can answer")
