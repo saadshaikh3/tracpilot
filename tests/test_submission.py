@@ -14,6 +14,7 @@ from tests.test_web import Browser, approve, saved, status
 from tracpilot import db, submission
 from tracpilot.db import AppStatus
 from tracpilot.drafting import drafter
+from tracpilot.trac import form_filler
 from tracpilot.trac.form_reader import FormSchema, read_form
 from tracpilot.trac.session import Navigator
 
@@ -26,6 +27,10 @@ def block(name: str, label: str, control: str, hidden: bool = False) -> str:
         f'<div class="form-widget-container" id="{name}_container"{style}>'
         f'<label class="form-label" for="{name}">{label}</label>{control}</div>'
     )
+
+
+REOPEN = """<input type="button" id="b.Edit_Section_All" value="Edit section"
+ onclick="location='?reopen=1'">"""
 
 
 class Trac:
@@ -41,6 +46,7 @@ class Trac:
         self.refuses = ""  # a section Trac won't save
         self.extra = ""  # a question added since the form was read
         self.posts: list[str] = []
+        self.reopened = 0
         self.opened = 0  # times "Submit application" was pressed
 
     def sections(self) -> dict[str, tuple[str, str]]:
@@ -94,14 +100,28 @@ class Trac:
             ),
         }
 
+    def to_read(self, section: str) -> str:
+        fields = {"details": "town", "convictions": "crb", "info": "suppinfo"}
+        name = fields.get(section, "agree")
+        text = {"Y": "Yes", "N": "No"}.get(self.answers.get(name, ""), self.answers.get(name, ""))
+        return (
+            f'<div class="fieldset-answers"><div id="FieldsetAnswers{section}.{name}_rodisplay">'
+            f"{escape(text)}</div></div>"
+        )
+
     def page(self, error: str = "") -> str:
         rows = parts = ""
         for name, (title, fields) in self.sections().items():
             state = "fieldset-complete" if name in self.complete else "fieldset-invalid"
+            button = (
+                f'<input type="button" id="b.Edit_Fieldset_{name}" value="Edit" '
+                f"onclick=\"show('{name}')\">"
+            )
+            if self.marked:  # as on Trac: nothing to open, but the answers can be read
+                button = self.to_read(name)
             rows += (
                 f'<div class="list-group-item {state}"><span class="field-caption">{title}</span>'
-                f'<input type="button" id="b.Edit_Fieldset_{name}" value="Edit" '
-                f"onclick=\"show('{name}')\"></div>"
+                f"{button}</div>"
             )
             parts += (
                 f'<script type="text/x-part" id="t-{name}"><form id="EditAppFieldset" method="post" '  # noqa: E501
@@ -133,6 +153,7 @@ class Trac:
 <p>We would like to take this opportunity to thank you for applying.</p>{rows}
 <input type="button" id="b.Complete_Section_All" value="Mark section as complete"
  {"" if everything and not self.marked else "disabled"} onclick="location='?mark=1'">
+{REOPEN if self.marked else ""}
 <input type="button" id="b.SubmitEntireApp" value="Submit application" {off} onclick="last()">
 {parts}<div id="open"></div></main><script>
 function show(name) {{
@@ -159,6 +180,8 @@ function last() {{
                 return 200, self.page("This answer is too long.")
             self.answers |= {k: v[0] for k, v in form.items()}
             self.complete.add(name)
+        elif "reopen" in query:
+            self.marked, self.reopened = False, self.reopened + 1
         elif "mark" in query:
             self.marked = True
         return 200, self.page()
@@ -226,8 +249,42 @@ def test_fill_only_fills_what_is_missing_and_sends_nothing(approved, layout, tra
     text = (folder / "application.md").read_text("utf-8")
     assert "Leeds" in text and "I treated acutely" in text
 
+    assert trac.reopened == 0  # it only had to be read
+
     # And a third time does nothing at all.
     assert run(layout, trac)[0].result == "not_sent" and trac.opened == 1
+
+
+def test_a_complete_section_with_another_answer_is_corrected(approved, layout, trac) -> None:
+    run(layout, trac, send=False)
+    trac.answers["suppinfo"] = "An older statement."
+    outcome, _ = run(layout, trac)
+    assert outcome.result == "sent", outcome.message
+    assert trac.reopened == 1 and trac.answers["suppinfo"] == "I treated acutely unwell adults."
+
+
+def test_comparing_with_the_answers_trac_shows() -> None:
+    mine = form_filler.Approved(
+        values={
+            "EditAppFieldset.start": "2021-09", "EditAppFieldset.expiry": "2028-05-25",
+            "EditAppFieldset.body.Select": "7", "EditAppFieldset.text": "Yes, I  did",
+            "EditAppFieldset.unshown": "1",
+        },
+        from_trac={"EditAppFieldset.unshown"},
+        known={"EditAppFieldset.hidden": False, "EditAppFieldset.seen": True},
+        shown={"EditAppFieldset.body.Select": "GMC"},
+        declarations={"EditAppFieldset.agree"},
+    )  # fmt: skip
+    trac = {
+        "start": "September 2021", "expiry": "25/05/2028", "body": "GMC", "text": "Yes, I did",
+        "hidden": "No", "agree": "Yes", "seen": "",
+    }  # fmt: skip
+    assert form_filler.differences(trac, mine) == []
+    assert form_filler.differences(trac | {"start": "October 2021"}, mine)
+    assert form_filler.differences(trac | {"seen": "Something"}, mine) == ["seen"]
+    assert form_filler.differences(trac | {"new": "Something"}, mine) == ["new"]
+    del trac["text"]
+    assert form_filler.differences(trac, mine) == ["EditAppFieldset.text"]
 
 
 def test_trac_wording_before_sending_is_not_proof_of_sending(approved, layout, trac) -> None:

@@ -255,6 +255,11 @@ class ApplicationFormSelectors:
     field_error: str = ".invalid-feedback:not(.hide)"
     row_complete: str = "fieldset-complete"
     complete_buttons: str = "input[type='button'][id*='.Complete_Section_']"
+    # Once a group of sections is marked complete, its "Open" buttons go. "Edit section" brings
+    # them back, and the answers are on the page to read (seen 2026-12-27), with ids such as
+    # "FieldsetAnswerspersdetails.personal-town_rodisplay" for "EditAppFieldset.personal-town".
+    reopen_buttons: str = "input[type='button'][id*='.Edit_Section_']"
+    shown_answer: str = ".fieldset-answers [id^='FieldsetAnswers'][id$='_rodisplay']"
     # Opens a window, "Confirm submission of application" (seen 2026-12-27), with the buttons
     # "Yes, I have checked my answers" (#SubmitApplication.Submit) and "No, not yet". The button
     # is found by what it says (form_filler.last_button), in case other forms word it differently.

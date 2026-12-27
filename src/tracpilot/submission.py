@@ -119,6 +119,8 @@ def submit_one(
         from_trac={v.field_id for v in space.draft.values if v.origin == "trac"},
         known={f.id: f.visible for f in space.form.fields},
         dismissed=set(space.draft.dismissed),
+        shown={v.field_id: v.shown for v in space.draft.values},
+        declarations={f.id for f in space.form.fields if f.is_declaration},
         wait_seconds=section_wait,
         steady_seconds=steady,
     )

@@ -9,8 +9,9 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,6 +37,12 @@ if TYPE_CHECKING:
     from playwright.sync_api import Dialog, Locator, Page
 
     from tracpilot.trac.session import Navigator
+
+
+MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)  # fmt: skip
 
 
 class CannotSubmit(RuntimeError):
@@ -73,6 +80,8 @@ class Approved:
     wait_seconds: float = 20
     steady_seconds: float = 1.5
     found: set[str] = field(default_factory=set)  # questions seen on Trac while filling in
+    shown: dict[str, str] = field(default_factory=dict)  # the answers as a person reads them
+    declarations: set[str] = field(default_factory=set)
 
 
 def _same(a: str | None, b: str | None) -> bool:
@@ -244,6 +253,88 @@ def _incomplete(html: str) -> list[str]:
     return out
 
 
+def _short(field_id: str) -> str:
+    return field_id.removeprefix("EditAppFieldset.")
+
+
+def shown_answers(html: str) -> dict[str, str]:
+    """The answers Trac shows for sections that are marked complete, by question."""
+    out = {}
+    for node in BeautifulSoup(html, "html.parser").select(APP.shown_answer):
+        name = str(node["id"]).partition(".")[2].removesuffix("_rodisplay")
+        out[name] = " ".join(node.get_text(" ").split())
+    return out
+
+
+def _as_shown(value: str) -> str:
+    """A date as Trac shows it: "September 2021" or "28/05/2028"."""
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}", value):
+            year, month = value.split("-")
+            return f"{MONTHS[int(month) - 1]} {year}"
+        return f"{date.fromisoformat(value):%d/%m/%Y}"
+    except (ValueError, IndexError):
+        return value
+
+
+def differences(answers: dict[str, str], approved: Approved) -> list[str]:
+    """Questions whose answer on Trac isn't certainly what the applicant approved."""
+    out, expected = [], set()
+    for id_, value in approved.values.items():
+        name = _short(id_)
+        if name not in answers:  # a list with an "other" box is shown as one answer
+            name = re.sub(r"\.(?:Select|Other)$", "", name)
+        expected.add(name)
+        if name not in answers:
+            if id_ not in approved.from_trac:  # (Trac leaves out a few of its own)
+                out.append(id_)
+        elif not any(
+            _same(answers[name], a) for a in (approved.shown.get(id_, value), _as_shown(value))
+        ):
+            out.append(id_)
+    # Something on Trac that the applicant hasn't seen. A question that was hidden when the form
+    # was read isn't part of the application.
+    known = {_short(id_): visible for id_, visible in approved.known.items()}
+    fine = expected | {_short(d) for d in approved.declarations}
+    return out + [n for n, text in answers.items() if text and n not in fine and known.get(n, True)]
+
+
+def _reopen(nav: Navigator, url: str, wait_seconds: float) -> None:
+    """Press "Edit section" for every group of sections that is marked complete."""
+    page = nav.page
+    for id_ in page.locator(APP.reopen_buttons).evaluate_all("els => els.map(e => e.id)"):
+        button = page.locator(f'[id="{id_}"]')
+        if not (button.count() and button.is_visible() and button.is_enabled()):
+            continue
+        before = page.locator(APP.open_button).count()
+        nav.pause()
+        button.click()
+        deadline = time.monotonic() + wait_seconds
+        while time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+            with suppress(BrowserError):  # the page is being replaced
+                if page.locator(APP.open_button).count() > before:
+                    break
+        else:
+            raise CannotSubmit("Trac didn't let TracPilot change a section that is complete.")
+        nav.settle(paused=True)
+    nav.goto(url)
+
+
+def _open_application(nav: Navigator, url: str, application_id: str, vacancy_id: str) -> None:
+    """Open the draft. Tries once more if Trac shows something else first."""
+    for attempt in (1, 2):
+        nav.goto(url)
+        html = nav.page.content()
+        if BeautifulSoup(html, "html.parser").select_one(APPLICATION_PAGE.reference):
+            check_right_application(html, application_id, vacancy_id)
+            if attempt == 2 or section_names(html) or shown_answers(html):
+                return
+    raise FormNotShown(
+        f'Trac showed another page ("{nav.page.title()}") instead of the application.'
+    )
+
+
 def fill_application(
     nav: Navigator,
     application_id: str,
@@ -255,8 +346,16 @@ def fill_application(
     """Fill in and save every section, then mark them complete. Doesn't submit."""
     page = nav.page
     url = APP.url_template.format(application_id=application_id)
-    nav.goto(url)
-    check_right_application(page.content(), application_id, vacancy_id)
+    _open_application(nav, url, application_id, vacancy_id)
+    if page.locator(APP.reopen_buttons).count():
+        complete = not section_names(page.content())
+        if complete and not differences(shown_answers(page.content()), approved):
+            say("Every section is complete, with the answers you approved")
+            screenshot(page, shots, "90-complete")
+            if page.locator(APP.submit_button).is_enabled():
+                return
+        say("Opening the completed sections again")
+        _reopen(nav, url, approved.wait_seconds)
     sections = section_names(page.content())
     if not sections:
         raise FormNotShown("Trac didn't show the application form.")
